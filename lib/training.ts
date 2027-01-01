@@ -101,15 +101,15 @@ export const BUILTIN_TRAINING_DATA: TrainingSeed[] = [
   {
     id: "builtin-train-how",
     kind: "qa",
-    prompt: "How do I train JARVIS to give better or excellent responses?",
+    prompt: "How do I train VYOM to give better or excellent responses?",
     response: [
-      "You can train JARVIS directly inside **Train AI** (left sidebar) in three ways:",
+      "You can train VYOM directly inside **Train AI** (left sidebar) in three ways:",
       "",
-      "1. **Q&A Training Pairs (Few-Shot Learning):** Add exact questions and your ideal expert answers. JARVIS matches incoming prompts semantically and injects your top examples into every model prompt.",
-      "2. **Knowledge Ingestion (RAG):** Paste project docs, personal context, or technical notes. JARVIS automatically chunks and retrieves the most relevant sections before answering.",
-      "3. **Inline Feedback Loop:** Hover over any JARVIS reply and click the **Train** icon to refine the answer—JARVIS remembers it immediately for future conversations.",
+      "1. **Q&A Training Pairs (Few-Shot Learning):** Add exact questions and your ideal expert answers. VYOM matches incoming prompts semantically and injects your top examples into every model prompt.",
+      "2. **Knowledge Ingestion (RAG):** Paste project docs, personal context, or technical notes. VYOM automatically chunks and retrieves the most relevant sections before answering.",
+      "3. **Inline Feedback Loop:** Hover over any VYOM reply and click the **Train** icon to refine the answer—VYOM remembers it immediately for future conversations.",
       "",
-      "For custom open-weight model fine-tuning, use **Export JSONL** inside Train AI to download an OpenAI/Gemini/Ollama-ready `.jsonl` dataset.",
+      "For custom open-weight model fine-tuning, use **Export JSONL** inside Train AI to download a standard `.jsonl` dataset.",
     ].join("\n"),
     tags: ["training", "rag", "fine-tuning"],
   },
@@ -351,7 +351,7 @@ export function chunkKnowledgeDoc(title: string, rawBody: string): { prompt: str
   return chunks.slice(0, 20);
 }
 
-export function toFineTuneJsonl(items: TrainingItem[], systemPrompt = "You are JARVIS, a crisp and accurate AI assistant."): string {
+export function toFineTuneJsonl(items: TrainingItem[], systemPrompt = "You are VYOM, an independent multilingual AI assistant."): string {
   return items
     .map((item) =>
       JSON.stringify({

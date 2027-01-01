@@ -86,6 +86,25 @@ export async function PUT(req: Request) {
       return Response.json({ ok: true, message: `${body.provider.toUpperCase()} connection verified!` });
     }
 
+    if (body.provider === "sarvam") {
+      if (!cfg.sarvamKey) {
+        return Response.json({
+          ok: false,
+          message: "SARVAM_API_KEY is not set on the backend (.env / server environment).",
+        });
+      }
+      if (!cfg.sarvamEnabled) {
+        return Response.json({
+          ok: false,
+          message: "SARVAM_ENABLED is set to false. Enable it after verifying credits on dashboard.sarvam.ai.",
+        });
+      }
+      return Response.json({
+        ok: true,
+        message: "Sarvam backend configuration is active and protected by budget caps (live balance cannot be verified without a provider call).",
+      });
+    }
+
     if (body.provider === "anthropic") {
       const key = pickKey(body.apiKey, cfg.anthropicKey);
       if (!key) return Response.json({ ok: false, message: "Enter an Anthropic API key first." });

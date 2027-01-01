@@ -16,11 +16,11 @@ export async function GET(req: Request) {
 
   const format = new URL(req.url).searchParams.get("format");
   if (format === "jsonl") {
-    const jsonl = toFineTuneJsonl(items);
+    const jsonl = toFineTuneJsonl(items, "You are VYOM, an independent multilingual AI assistant.");
     return new Response(jsonl, {
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
-        "content-disposition": `attachment; filename="jarvis-training-dataset.jsonl"`,
+        "content-disposition": `attachment; filename="vyom-training-dataset.jsonl"`,
       },
     });
   }

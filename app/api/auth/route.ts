@@ -29,26 +29,38 @@ export async function POST(req: Request) {
   const users = (await db()).collection("users");
 
   if (mode === "demo") {
-    const demoEmail = "operator@jarvis.local";
+    const preferredEmail = "explorer@vyom.local";
+    const legacyEmail = "operator@jarvis.local";
     const fixedDemoId = "000000000000000000000001";
-    let user = await users.findOne({ email: demoEmail });
+    const user =
+      (await users.findOne({ _id: fixedDemoId })) ??
+      (await users.findOne({ email: preferredEmail })) ??
+      (await users.findOne({ email: legacyEmail }));
     let userId = user ? String(user._id) : fixedDemoId;
     if (!user) {
       const res = await users.insertOne({
         _id: fixedDemoId,
-        email: demoEmail,
-        name: "Local Commander",
+        email: preferredEmail,
+        name: "Explorer",
         password: hash(makeId() + makeId()),
-        role: "operator",
+        role: "explorer",
         isLocalGuest: true,
         createdAt: new Date(),
       });
       userId = res.insertedId;
+    } else if (user.email === legacyEmail || user.name === "Local Commander") {
+      await users
+        .updateOne({ _id: userId }, { $set: { email: preferredEmail, name: "Explorer" } })
+        .catch(() => {});
     }
+    const displayEmail =
+      user?.email && String(user.email) !== legacyEmail
+        ? String(user.email)
+        : preferredEmail;
     await startSession({
       _id: userId,
-      email: demoEmail,
-      name: String(user?.name ?? "Local Commander"),
+      email: displayEmail,
+      name: String(user?.name && user.name !== "Local Commander" ? user.name : "Explorer"),
       isLocalGuest: true,
     });
     return Response.json({ ok: true, mode: "demo" });

@@ -37,7 +37,7 @@ export function TrainingModal({
       setTab("qa");
       setPrompt(initialDraft.prompt);
       setResponse(initialDraft.response);
-      setNotice("Refine the ideal response below and save to train JARVIS.");
+      setNotice("Refine the ideal response below and save to train VYOM.");
     }
   }, [initialDraft, open]);
 
@@ -59,7 +59,7 @@ export function TrainingModal({
       setPrompt("");
       setResponse("");
       setTagsText("");
-      setNotice("Trained! JARVIS will use this example immediately.");
+      setNotice("Trained! VYOM will use this example immediately.");
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Failed to save training item");
     } finally {
@@ -86,13 +86,13 @@ export function TrainingModal({
   }
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="JARVIS Training Studio">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="VYOM Training Studio">
       <div className="modal-card">
         <div className="modal-head">
           <div>
-            <h2>AI Training Studio</h2>
+            <h2>VYOM Intelligence Studio</h2>
             <p className="hint-text">
-              Teach JARVIS custom answers, inject domain docs, and export fine-tuning datasets.
+              Teach VYOM custom Q&amp;A examples, inject domain docs, and export fine-tuning datasets.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close training studio">
@@ -126,12 +126,12 @@ export function TrainingModal({
                   />
                 </div>
                 <div className="field-block">
-                  <label>Ideal JARVIS response</label>
+                  <label>Ideal VYOM response</label>
                   <textarea
                     rows={4}
                     value={response}
                     onChange={(e) => setResponse(e.target.value)}
-                    placeholder="Write the exact high-quality answer, format, or code pattern JARVIS should follow..."
+                    placeholder="Write the exact high-quality answer, format, or code pattern VYOM should follow..."
                     required
                   />
                 </div>
@@ -245,16 +245,14 @@ export function TrainingModal({
                 <strong>1. Live Few-Shot &amp; RAG Training (Instant)</strong>
                 <p className="hint-text">
                   Every Q&amp;A pair and knowledge chunk you save is semantically scored against incoming
-                  prompts and injected straight into JARVIS&apos;s system context—improving accuracy,
-                  structure, and tone across GPT, Claude, Gemini, DeepSeek, and JARVIS Core immediately.
+                  prompts and injected into VYOM&apos;s system context across Sarvam, Ollama, and connected engines.
                 </p>
               </div>
               <div className="provider-card">
                 <strong>2. Inline Reply Refinement</strong>
                 <p className="hint-text">
-                  Whenever JARVIS gives a weak or incomplete reply, hover the message and click the{" "}
-                  <strong>Train</strong> icon, rewrite the ideal answer, and save. Next time you ask a
-                  similar question, JARVIS uses your trained standard.
+                  Whenever VYOM gives a partial reply, click <strong>Train</strong> on the response card,
+                  rewrite the ideal answer, and save. Future matching queries adopt your standard immediately.
                 </p>
               </div>
               <div className="provider-card">

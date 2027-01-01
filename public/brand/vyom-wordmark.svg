@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 64" fill="none" role="img" aria-label="VYOM wordmark">
+  <defs>
+    <linearGradient id="wmChrome" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5F5F7" />
+      <stop offset="50%" stop-color="#C4C8D0" />
+      <stop offset="100%" stop-color="#E5E7EB" />
+    </linearGradient>
+  </defs>
+  <path d="M9 36.5C18.5 29.5 45.5 29.5 55 36.5" stroke="#8B909A" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round" />
+  <path d="M12.5 16L32 52L51.5 16H43.2L32 37.2L20.8 16H12.5Z" fill="url(#wmChrome)" />
+  <path d="M32 9L36.5 17.5L32 23.5L27.5 17.5L32 9Z" fill="#F5F5F7" />
+  <path d="M14 40.5C24.5 46.5 39.5 46.5 50 40.5" stroke="#8B909A" stroke-opacity="0.55" stroke-width="1.5" stroke-linecap="round" />
+  <text x="74" y="40" fill="#F5F5F7" font-family="Space Grotesk, Geist, system-ui, sans-serif" font-size="25" font-weight="600" letter-spacing="7">VYOM</text>
+</svg>

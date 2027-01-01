@@ -435,7 +435,7 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
         q
       )}&limit=3&namespace=0&format=json`;
       const s = await fetch(searchUrl, {
-        headers: { "user-agent": "JARVIS-AI/2.0 (local assistant)" },
+        headers: { "user-agent": "VYOM-AI/3.0 (multilingual assistant)" },
         signal: AbortSignal.timeout(4500),
       });
       let topTitle = "";
@@ -450,7 +450,7 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
           q
         )}&srlimit=3&format=json`;
         const fsRes = await fetch(fullUrl, {
-          headers: { "user-agent": "JARVIS-AI/2.0 (local assistant)" },
+          headers: { "user-agent": "VYOM-AI/3.0 (multilingual assistant)" },
           signal: AbortSignal.timeout(4500),
         });
         if (fsRes.ok) {
@@ -467,7 +467,7 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
         topTitle.replace(/\s+/g, "_")
       )}`;
       const r = await fetch(sumUrl, {
-        headers: { "user-agent": "JARVIS-AI/2.0 (local assistant)" },
+        headers: { "user-agent": "VYOM-AI/3.0 (multilingual assistant)" },
         signal: AbortSignal.timeout(4500),
       });
       if (!r.ok) return null;
@@ -548,7 +548,7 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
   return {
     title: q,
     summary: `No instant knowledge card was found for "${q}".`,
-    source: "JARVIS Lookup",
+    source: "VYOM Lookup",
     related: [],
   };
 }
@@ -583,7 +583,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "create_note",
-    description: "Save a persistent note to the user's JARVIS workspace.",
+    description: "Save a persistent note to the user's VYOM workspace.",
     parameters: {
       type: "object",
       properties: {
@@ -596,7 +596,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "create_task",
-    description: "Add a to-do task to the user's JARVIS task list.",
+    description: "Add a to-do task to the user's VYOM task list.",
     parameters: {
       type: "object",
       properties: {
@@ -620,7 +620,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "set_timer",
-    description: "Start a live countdown timer in the user's JARVIS HUD.",
+    description: "Start a live countdown timer in the user's VYOM utilities drawer.",
     parameters: {
       type: "object",
       properties: {
@@ -775,7 +775,7 @@ export async function executeToolCall(
       }
       case "set_timer": {
         const seconds = Math.max(1, Math.min(86400, Math.round(Number(args.seconds ?? 60))));
-        const label = String(args.label ?? "JARVIS Timer").trim() || "JARVIS Timer";
+        const label = String(args.label ?? "VYOM Timer").trim() || "VYOM Timer";
         return {
           trace: {
             id,

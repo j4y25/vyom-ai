@@ -1,7 +1,8 @@
 "use client";
 import { useState } from "react";
-import { ArrowRight, X } from "lucide-react";
-import { JarvisCore3D } from "./JarvisCore3D";
+import { X } from "lucide-react";
+import { LandingView } from "./LandingView";
+import { VyomLogo } from "./VyomLogo";
 
 export function AuthGate({ onSuccess }: { onSuccess: () => Promise<void> }) {
   const [authPanel, setAuthPanel] = useState<"closed" | "login" | "register">("closed");
@@ -31,7 +32,7 @@ export function AuthGate({ onSuccess }: { onSuccess: () => Promise<void> }) {
     }
   }
 
-  async function launchLocalCommander() {
+  async function launchWorkspaceSession() {
     setError("");
     setLoading(true);
     try {
@@ -52,73 +53,25 @@ export function AuthGate({ onSuccess }: { onSuccess: () => Promise<void> }) {
   }
 
   return (
-    <main className="hero-gate">
-      <div className="ambient-aura aura-a" aria-hidden="true" />
-      <div className="ambient-aura aura-b" aria-hidden="true" />
-
-      <header className="hero-nav">
-        <span className="hero-brand">J A R V I S</span>
-        <div className="hero-nav-actions">
-          <button
-            type="button"
-            className="pill-ghost"
-            onClick={() => {
-              setError("");
-              setAuthPanel("login");
-            }}
-          >
-            Sign in
-          </button>
-          <button
-            type="button"
-            className="pill-solid"
-            onClick={() => {
-              setError("");
-              setAuthPanel("register");
-            }}
-          >
-            Sign up
-          </button>
-        </div>
-      </header>
-
-      <section className="hero-stage">
-        <div className="hero-wordmark" aria-hidden="true">
-          JARVIS
-        </div>
-        <div className="hero-core-slot">
-          <JarvisCore3D state={loading ? "thinking" : "standby"} size="lg" />
-        </div>
-
-        <div className="hero-copy">
-          <p className="hero-kicker">NEURAL VOICE WORKSPACE</p>
-          <h1>Intelligence, refined.</h1>
-          <p className="hero-desc">
-            A minimal full-stack AI interface with a live 3D neural core, hands-free voice commands,
-            and multi-model reasoning.
-          </p>
-          <div className="hero-cta-row">
-            <button
-              type="button"
-              className="launch-cta"
-              onClick={launchLocalCommander}
-              disabled={loading}
-            >
-              <span>{loading ? "Entering..." : "Enter Workspace"}</span>
-              <ArrowRight size={15} />
-            </button>
-          </div>
-          {error && authPanel === "closed" && <p role="alert">{error}</p>}
-        </div>
-      </section>
+    <>
+      <LandingView
+        onEnterWorkspace={() => void launchWorkspaceSession()}
+        onOpenAuth={(mode) => {
+          setError("");
+          setAuthPanel(mode);
+        }}
+        loading={loading}
+        error={authPanel === "closed" ? error : ""}
+      />
 
       {authPanel !== "closed" && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Account Access">
           <div className="auth-modal">
             <div className="auth-modal-head">
-              <div>
-                <h2>{authPanel === "login" ? "Welcome back" : "Create account"}</h2>
-                <p className="hint-text">Personal workspace & encrypted provider vault</p>
+              <div style={{ display: "grid", gap: 6 }}>
+                <VyomLogo size={24} variant="silver" withWordmark />
+                <h2>{authPanel === "login" ? "Welcome back to VYOM" : "Create your VYOM account"}</h2>
+                <p className="hint-text">Personal Spaces, preferences &amp; budget controls</p>
               </div>
               <button
                 type="button"
@@ -150,25 +103,23 @@ export function AuthGate({ onSuccess }: { onSuccess: () => Promise<void> }) {
                   ? "Sign in"
                   : "Create account"}
               </button>
+              <button
+                type="button"
+                className="btn-obsidian-outline"
+                onClick={() => {
+                  setError("");
+                  setAuthPanel((p) => (p === "login" ? "register" : "login"));
+                }}
+              >
+                {authPanel === "login"
+                  ? "Need an account? Sign up"
+                  : "Already registered? Sign in"}
+              </button>
+              {error && <p role="alert">{error}</p>}
             </form>
-
-            {error && <p role="alert">{error}</p>}
-
-            <button
-              type="button"
-              className="ghost-link"
-              onClick={() => {
-                setError("");
-                setAuthPanel(authPanel === "login" ? "register" : "login");
-              }}
-            >
-              {authPanel === "login"
-                ? "Need an account? Sign up"
-                : "Already have an account? Sign in"}
-            </button>
           </div>
         </div>
       )}
-    </main>
+    </>
   );
 }

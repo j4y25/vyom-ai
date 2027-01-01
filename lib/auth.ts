@@ -33,7 +33,7 @@ let cachedMasterKey: Buffer | null = null;
 
 function getMasterKey(): Buffer {
   if (cachedMasterKey) return cachedMasterKey;
-  const envSecret = process.env.JARVIS_SECRET?.trim();
+  const envSecret = (process.env.VYOM_SECRET || process.env.JARVIS_SECRET)?.trim();
   if (envSecret) {
     cachedMasterKey = createHash("sha256").update(envSecret).digest();
     return cachedMasterKey;

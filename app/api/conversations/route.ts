@@ -1,5 +1,6 @@
 import { db, dbStatus, makeId, validId } from "@/lib/db";
 import { currentUserProfile, fail, sameOrigin } from "@/lib/auth";
+import { formatProviderAttribution } from "@/lib/providers";
 import { getUserSettingsPublic, listAvailableModels } from "@/lib/settings";
 import type { ClientAction, Msg, ToolTrace } from "@/lib/types";
 
@@ -18,16 +19,19 @@ export async function GET(req: Request) {
     const one = await convos.findOne({ _id: id, userId });
     if (!one) return fail("Not found", 404);
     if (url.searchParams.get("format") === "markdown") {
-      const msgs = (one.messages as { role: string; content: string }[] | undefined) ?? [];
+      const msgs = (one.messages as { role: string; content: string; provider?: string }[] | undefined) ?? [];
       const md = [
-        `# ${String(one.title ?? "JARVIS Conversation")}`,
+        `# ${String(one.title ?? "VYOM Space")}`,
         "",
-        ...msgs.map((m) => `### ${m.role === "user" ? user.name : "JARVIS"}\n\n${m.content}`),
+        ...msgs.map(
+          (m) =>
+            `### ${m.role === "user" ? user.name : m.provider ? `VYOM (${m.provider})` : "VYOM"}\n\n${m.content}`
+        ),
       ].join("\n\n---\n\n");
       return new Response(md, {
         headers: {
           "content-type": "text/markdown; charset=utf-8",
-          "content-disposition": `attachment; filename="jarvis-${id}.md"`,
+          "content-disposition": `attachment; filename="vyom-${id}.md"`,
         },
       });
     }
@@ -39,7 +43,10 @@ export async function GET(req: Request) {
 
   const [allItems, modelData, settings, usageDoc, dbInfo] = await Promise.all([
     convos
-      .find({ userId }, { projection: { title: 1, pinned: 1, model: 1, updatedAt: 1, messages: 1 } })
+      .find(
+        { userId },
+        { projection: { title: 1, pinned: 1, model: 1, provider: 1, language: 1, updatedAt: 1, messages: 1 } }
+      )
       .sort({ updatedAt: -1 })
       .limit(80)
       .toArray(),
@@ -54,9 +61,11 @@ export async function GET(req: Request) {
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
     .map((c) => ({
       _id: String(c._id),
-      title: String(c.title ?? "Untitled"),
+      title: String(c.title ?? "Untitled Space"),
       pinned: Boolean(c.pinned),
       model: c.model ? String(c.model) : undefined,
+      provider: c.provider ? String(c.provider) : undefined,
+      language: c.language ? String(c.language) : undefined,
       messageCount: Array.isArray(c.messages) ? c.messages.length : 0,
       updatedAt: c.updatedAt ? new Date(String(c.updatedAt)).toISOString() : undefined,
     }));
@@ -78,6 +87,9 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as {
     id?: string | null;
     model?: string;
+    provider?: string;
+    language?: string;
+    attachmentNames?: string[];
     userContent?: string;
     assistantContent?: string;
     tools?: ToolTrace[];
@@ -88,6 +100,11 @@ export async function POST(req: Request) {
   const userContent = String(body.userContent ?? "").trim();
   const assistantContent = String(body.assistantContent ?? "").trim();
   if (!userContent || !assistantContent) return fail("Message content required.");
+
+  const settings = await getUserSettingsPublic(userId);
+  if (settings.voice.saveHistory === false) {
+    return Response.json({ ok: true, id: body.id || makeId(), skippedSave: true });
+  }
 
   const d = await db();
   const convos = d.collection("conversations");
@@ -114,13 +131,23 @@ export async function POST(req: Request) {
     .findOneAndUpdate({ _id: `${userId}:${day}` }, { $inc: { n: 1 } }, { upsert: true });
 
   const now = new Date().toISOString();
-  const userMsg: Msg = { id: makeId(), role: "user", content: userContent, createdAt: now };
+  const attr = formatProviderAttribution(body.model || "vyom/core");
+  const userMsg: Msg = {
+    id: makeId(),
+    role: "user",
+    content: userContent,
+    language: body.language,
+    attachmentNames: body.attachmentNames?.length ? body.attachmentNames : undefined,
+    createdAt: now,
+  };
   const assistantMsg: Msg = {
     id: makeId(),
     role: "assistant",
     content: assistantContent,
     createdAt: now,
-    model: body.model || "free/auto",
+    model: body.model || "vyom/core",
+    provider: body.provider || attr.providerName,
+    language: body.language,
     tools: body.tools?.length ? body.tools : undefined,
     actions: body.actions?.length ? body.actions : undefined,
     latencyMs: body.latencyMs,
@@ -130,7 +157,12 @@ export async function POST(req: Request) {
     { _id: convoId, userId },
     {
       $push: { messages: { $each: [userMsg, assistantMsg] } },
-      $set: { updatedAt: new Date(), model: assistantMsg.model },
+      $set: {
+        updatedAt: new Date(),
+        model: assistantMsg.model,
+        provider: assistantMsg.provider,
+        language: body.language,
+      },
       $setOnInsert: { title: userContent.slice(0, 64), pinned: false },
     },
     { upsert: true }
@@ -146,8 +178,23 @@ export async function PATCH(req: Request) {
     id?: string;
     title?: string;
     pinned?: boolean;
+    messageIdx?: number;
+    feedback?: "up" | "down" | null;
   };
   if (!validId(body.id)) return fail("Not found", 404);
+  const convos = (await db()).collection("conversations");
+
+  if (typeof body.messageIdx === "number" && body.feedback !== undefined) {
+    const one = await convos.findOne({ _id: body.id, userId: user._id });
+    if (!one) return fail("Not found", 404);
+    const msgs = Array.isArray(one.messages) ? [...(one.messages as Msg[])] : [];
+    if (body.messageIdx >= 0 && body.messageIdx < msgs.length) {
+      msgs[body.messageIdx] = { ...msgs[body.messageIdx], feedback: body.feedback };
+      await convos.updateOne({ _id: body.id, userId: user._id }, { $set: { messages: msgs } });
+    }
+    return Response.json({ ok: true });
+  }
+
   const patch: Record<string, unknown> = {};
   if (typeof body.title === "string" && body.title.trim()) {
     patch.title = body.title.trim().slice(0, 100);
@@ -156,9 +203,7 @@ export async function PATCH(req: Request) {
     patch.pinned = body.pinned;
   }
   if (!Object.keys(patch).length) return fail("Nothing to update.");
-  const res = await (await db())
-    .collection("conversations")
-    .updateOne({ _id: body.id, userId: user._id }, { $set: patch });
+  const res = await convos.updateOne({ _id: body.id, userId: user._id }, { $set: patch });
   if (!res.matchedCount) return fail("Not found", 404);
   return Response.json({ ok: true });
 }
@@ -166,7 +211,12 @@ export async function PATCH(req: Request) {
 export async function DELETE(req: Request) {
   const user = await currentUserProfile();
   if (!user || !sameOrigin(req)) return fail("Not allowed", 403);
-  const id = new URL(req.url).searchParams.get("id") ?? "";
+  const url = new URL(req.url);
+  if (url.searchParams.get("all") === "true") {
+    await (await db()).collection("conversations").deleteMany({ userId: user._id });
+    return Response.json({ ok: true });
+  }
+  const id = url.searchParams.get("id") ?? "";
   if (!validId(id)) return fail("Not found", 404);
   await (await db()).collection("conversations").deleteOne({ _id: id, userId: user._id });
   return Response.json({ ok: true });

@@ -17,8 +17,8 @@ export async function GET() {
     }
     return Response.json({
       ok: true,
-      service: "JARVIS Full-Stack AI",
-      version: "2.0.0",
+      service: "VYOM AI Platform",
+      version: "3.0.0",
       db: dbInfo,
       authenticated: Boolean(userId),
       providers: providersSummary,

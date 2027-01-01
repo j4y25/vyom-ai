@@ -1,5 +1,13 @@
+import {
+  acquireConcurrentSlot,
+  enforceCloudBudget,
+  readBudgetEnvConfig,
+  recordUsageEvent,
+} from "./budget";
 import { matchVoiceCommand } from "./commands";
 import { buildSystemPrompt } from "./prompts";
+import { formatProviderAttribution } from "./providers";
+import { streamSarvamChat } from "./sarvam";
 import { type ResolvedRuntimeConfig } from "./settings";
 import { retrieveTrainingMatches } from "./training";
 import {
@@ -28,6 +36,8 @@ export type TurnContext = {
   tasks: TaskItem[];
   notes: NoteItem[];
   trainingItems?: TrainingItem[];
+  preferredLanguage?: string;
+  documentContext?: string;
   responseStyle: ResponseStyle;
   customInstructions: string;
   config: ResolvedRuntimeConfig;
@@ -37,14 +47,18 @@ export type TurnContext = {
 function buildContextPrompt(ctx: TurnContext, enableUniversalTools: boolean): string {
   const lastUser = [...ctx.messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const trainingMatches = retrieveTrainingMatches(lastUser, ctx.trainingItems ?? [], 4);
+  const attr = formatProviderAttribution(ctx.modelId);
   return buildSystemPrompt({
     userName: ctx.userName,
     responseStyle: ctx.responseStyle,
+    preferredLanguage: ctx.preferredLanguage ?? ctx.config.voice.preferredLanguage,
+    activeProviderLabel: `${attr.providerName} (${attr.modelLabel})`,
     customInstructions: ctx.customInstructions,
     memories: ctx.memories,
     tasks: ctx.tasks,
     notes: ctx.notes,
     trainingMatches,
+    documentContext: ctx.documentContext,
     enableUniversalTools,
   });
 }
@@ -104,7 +118,7 @@ function takeSentences(text: string, count: number): string {
   return sentences.slice(0, count).join("").trim();
 }
 
-// --- Built-in JARVIS Neural Core (zero external keys needed) ---
+// --- Built-in VYOM Core (zero external keys needed) ---
 async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
   const lastUser = [...ctx.messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const matched = matchVoiceCommand(lastUser);
@@ -228,7 +242,7 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
         const d = (res.trace.data ?? {}) as Record<string, unknown>;
         yield {
           type: "text",
-          delta: `All core systems nominal, ${ctx.userName}.\n\n- **Database Engine:** \`${d.engine}\` (${d.detail})\n- **Saved Notes:** ${d.notesCount}\n- **Open Tasks:** ${d.tasksOpen}\n- **Stored Memories:** ${d.memoriesCount}\n- **Voice & 3D Hologram Core:** Online`,
+          delta: `All local systems are nominal, ${ctx.userName}.\n\n- **Database Engine:** \`${d.engine}\` (${d.detail})\n- **Saved Notes:** ${d.notesCount}\n- **Open Tasks:** ${d.tasksOpen}\n- **Stored Memories:** ${d.memoriesCount}\n- **VYOM Orb & Voice:** Online`,
         };
         return;
       }
@@ -250,15 +264,15 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
     }
   }
 
-  // Conversational intelligence + live factual lookup on JARVIS Neural Core
+  // Conversational intelligence + live factual lookup on VYOM Local Core
   const lower = lastUser.toLowerCase().trim();
-  if (/^(hi|hello|hey|good morning|good afternoon|good evening|yo)\b/.test(lower) && lower.length < 40) {
+  if (/^(hi|hello|hey|namaste|good morning|good afternoon|good evening|yo)\b/.test(lower) && lower.length < 40) {
     const openCount = ctx.tasks.filter((t) => !t.completed).length;
     yield {
       type: "text",
-      delta: `Online and ready, **${ctx.userName}**.${
-        openCount > 0 ? ` You currently have **${openCount} open task${openCount === 1 ? "" : "s"}**.` : ""
-      } Ask anything, pick any free AI model (GPT, Claude, Gemini, DeepSeek, Grok) from the sidebar, or speak a voice command.`,
+      delta: `Ready when you are, **${ctx.userName}**.${
+        openCount > 0 ? ` You have **${openCount} open task${openCount === 1 ? "" : "s"}**.` : ""
+      } What are we exploring today?`,
     };
     return;
   }
@@ -267,14 +281,13 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
     yield {
       type: "text",
       delta: [
-        `I'm **JARVIS**, your full-stack voice-activated AI command system.`,
+        `I'm **VYOM**, an independent multilingual hybrid AI workspace.`,
         "",
-        "**Active capabilities right now:**",
-        "- **Voice Commands & Wake Word:** Say *\"Hey Jarvis\"*, toggle hands-free continuous mode, or press `Ctrl+Space`.",
-        "- **Live Knowledge & Weather:** Ask *\"What's the weather in Tokyo?\"* or *\"Who was Alan Turing?\"*",
-        "- **Timers, Notes, Tasks & Memory:** *\"Set a timer for 5 minutes\"*, *\"Add task deploy app\"*, *\"Remember that I use Next.js\"*",
-        "- **Math, Units & Currency:** *\"Calculate 18% of 4250\"*, *\"Convert 100 USD to INR\"*",
-        "- **Free All-AI Models:** Switch effortlessly between **OpenAI GPT**, **Claude**, **Gemini**, **DeepSeek**, **Grok**, and **Pollinations** right in the top model selector — zero API key setup required.",
+        "**Active capabilities:**",
+        "- **Multilingual Intelligence & Sarvam AI:** Supports English, Gujarati, Hindi, and regional Indian conversations & translation (when enabled in backend budget caps).",
+        "- **VYOM Voice:** Push-to-talk, wake word (*\"Hey Vyom\"*), and optional speech playback.",
+        "- **VYOM Intelligence:** Attach PDFs, Markdown, CSV, or text files for local extraction and Q&A.",
+        "- **Tools & Spaces:** Timers, notes, tasks, calculations, weather, knowledge cards, and saved Spaces.",
       ].join("\n"),
     };
     return;
@@ -702,50 +715,144 @@ async function* runOllama(ctx: TurnContext, model: string): AsyncGenerator<Strea
   });
 }
 
-export async function* runJarvisTurn(ctx: TurnContext): AsyncGenerator<StreamChunk> {
-  const slash = ctx.modelId.indexOf("/");
-  const provider = slash >= 0 ? ctx.modelId.slice(0, slash) : "jarvis";
-  const model = slash >= 0 ? ctx.modelId.slice(slash + 1) : ctx.modelId;
+async function* runSarvam(
+  ctx: TurnContext,
+  model: string,
+  onUsage: (inputTok: number, outputTok: number) => void
+): AsyncGenerator<StreamChunk> {
+  if (!ctx.config.sarvamEnabled || !ctx.config.sarvamKey) {
+    throw new Error(
+      "Sarvam AI is not enabled on the server. Set SARVAM_ENABLED=true and SARVAM_API_KEY in your environment."
+    );
+  }
+  const systemPrompt = buildContextPrompt(ctx, false);
+  const maxOutput = readBudgetEnvConfig().maxOutputTokens;
+  const convo: { role: "system" | "user" | "assistant"; content: string }[] = [
+    { role: "system", content: systemPrompt },
+    ...ctx.messages.slice(-14).map((m) => ({ role: m.role, content: m.content })),
+  ];
 
-  switch (provider) {
-    case "jarvis":
-      yield* runLocalCore(ctx);
-      return;
-    case "gemini":
-      yield* runGemini(ctx, model);
-      return;
-    case "openai":
-      yield* runOpenAiCompat(
-        ctx,
-        `${ctx.config.openaiBaseUrl.replace(/\/+$/, "")}/chat/completions`,
-        ctx.config.openaiKey,
-        model
-      );
-      return;
-    case "groq":
-      yield* runOpenAiCompat(
-        ctx,
-        "https://api.groq.com/openai/v1/chat/completions",
-        ctx.config.groqKey,
-        model
-      );
-      return;
-    case "openrouter":
-      yield* runOpenAiCompat(
-        ctx,
-        "https://openrouter.ai/api/v1/chat/completions",
-        ctx.config.openrouterKey,
-        model,
-        { "HTTP-Referer": process.env.APP_URL || "http://localhost:3000", "X-Title": "JARVIS AI" }
-      );
-      return;
-    case "anthropic":
-      yield* runAnthropic(ctx, model);
-      return;
-    case "ollama":
-      yield* runOllama(ctx, model);
-      return;
-    default:
-      yield* runLocalCore(ctx);
+  let approxOutChars = 0;
+  let usageReported = false;
+  for await (const ev of streamSarvamChat({
+    apiKey: ctx.config.sarvamKey,
+    model,
+    messages: convo,
+    maxTokens: maxOutput,
+    sessionSeed: `${ctx.userId}:vyom`,
+    signal: ctx.signal,
+  })) {
+    if (ev.type === "delta") {
+      approxOutChars += ev.text.length;
+      yield { type: "text", delta: ev.text };
+    } else if (ev.type === "usage") {
+      usageReported = true;
+      onUsage(ev.inputTokens, ev.outputTokens);
+    }
+  }
+  if (!usageReported) {
+    const inChars = convo.reduce((sum, m) => sum + m.content.length, 0);
+    onUsage(Math.ceil(inChars / 4), Math.ceil(approxOutChars / 4));
   }
 }
+
+export async function* runVyomTurn(ctx: TurnContext): AsyncGenerator<StreamChunk> {
+  const slash = ctx.modelId.indexOf("/");
+  const rawProvider = slash >= 0 ? ctx.modelId.slice(0, slash) : "vyom";
+  const provider = rawProvider === "jarvis" ? "vyom" : rawProvider;
+  const model = slash >= 0 ? ctx.modelId.slice(slash + 1) : ctx.modelId;
+
+  if (provider === "vyom") {
+    yield* runLocalCore(ctx);
+    return;
+  }
+
+  const budgetCfg = readBudgetEnvConfig();
+  const lastUserLen = ([...ctx.messages].reverse().find((m) => m.role === "user")?.content ?? "").length;
+  const isLocalEngine = provider === "ollama";
+
+  if (!isLocalEngine) {
+    const gate = await enforceCloudBudget({
+      userId: ctx.userId,
+      provider,
+      requestType: "chat",
+      inputChars: lastUserLen,
+      disabledProviders: ctx.config.voice.disabledProviders ?? [],
+    });
+    if (!gate.allowed) {
+      yield { type: "status", text: "Budget protection triggered — keeping billing safe" };
+      yield {
+        type: "text",
+        delta: `**Budget Protection Notice:** ${gate.reason}\n\nYou can switch **Intelligence Engine** in the sidebar to **VYOM Core** or local **Ollama** for zero-cost local execution.`,
+      };
+      return;
+    }
+  }
+
+  const release = acquireConcurrentSlot(ctx.userId, budgetCfg.maxConcurrentRequests);
+  let inputTokens = Math.ceil(
+    ctx.messages.reduce((sum, m) => sum + m.content.length, 0) / 4
+  );
+  let outputTokens = 0;
+
+  try {
+    switch (provider) {
+      case "sarvam":
+        yield* runSarvam(ctx, model, (inT, outT) => {
+          inputTokens = inT;
+          outputTokens = outT;
+        });
+        break;
+      case "gemini":
+        yield* runGemini(ctx, model);
+        break;
+      case "openai":
+        yield* runOpenAiCompat(
+          ctx,
+          `${ctx.config.openaiBaseUrl.replace(/\/+$/, "")}/chat/completions`,
+          ctx.config.openaiKey,
+          model
+        );
+        break;
+      case "groq":
+        yield* runOpenAiCompat(
+          ctx,
+          "https://api.groq.com/openai/v1/chat/completions",
+          ctx.config.groqKey,
+          model
+        );
+        break;
+      case "openrouter":
+        yield* runOpenAiCompat(
+          ctx,
+          "https://openrouter.ai/api/v1/chat/completions",
+          ctx.config.openrouterKey,
+          model,
+          { "HTTP-Referer": process.env.APP_URL || "http://localhost:3000", "X-Title": "VYOM AI" }
+        );
+        break;
+      case "anthropic":
+        yield* runAnthropic(ctx, model);
+        break;
+      case "ollama":
+        yield* runOllama(ctx, model);
+        break;
+      default:
+        yield* runLocalCore(ctx);
+        return;
+    }
+  } finally {
+    release();
+    if (!isLocalEngine) {
+      await recordUsageEvent({
+        userId: ctx.userId,
+        provider,
+        requestType: "chat",
+        inputTokens,
+        outputTokens,
+      });
+    }
+  }
+}
+
+export const runJarvisTurn = runVyomTurn;

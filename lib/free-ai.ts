@@ -20,16 +20,16 @@ export type FreeModelOption = {
 };
 
 export const DEFAULT_FREE_MODELS: FreeModelOption[] = [
-  { id: "free/auto", label: "JARVIS Auto (Best Free AI)", provider: "Auto" },
-  { id: "puter/gpt-4o-mini", label: "OpenAI GPT-4o Mini (Free)", provider: "OpenAI", needsPuterAuth: true },
-  { id: "puter/gpt-4o", label: "OpenAI GPT-4o (Free)", provider: "OpenAI", needsPuterAuth: true },
-  { id: "puter/claude-3-7-sonnet", label: "Claude 3.7 Sonnet (Free)", provider: "Anthropic", needsPuterAuth: true },
-  { id: "puter/gemini-2.5-flash", label: "Gemini 2.5 Flash (Free)", provider: "Google", needsPuterAuth: true },
-  { id: "puter/deepseek-chat", label: "DeepSeek Chat (Free)", provider: "DeepSeek", needsPuterAuth: true },
-  { id: "puter/deepseek-reasoner", label: "DeepSeek Reasoner (Free)", provider: "DeepSeek", needsPuterAuth: true },
-  { id: "puter/grok-3-mini", label: "xAI Grok (Free)", provider: "xAI", needsPuterAuth: true },
-  { id: "free/pollinations", label: "Pollinations Free (No Sign-In)", provider: "Pollinations" },
-  { id: "jarvis/neural-core", label: "JARVIS Instant Tools & Knowledge", provider: "Built-in" },
+  { id: "free/auto", label: "VYOM Auto (Hybrid Router)", provider: "Auto" },
+  { id: "puter/gpt-4o-mini", label: "OpenAI GPT-4o Mini", provider: "OpenAI", needsPuterAuth: true },
+  { id: "puter/gpt-4o", label: "OpenAI GPT-4o", provider: "OpenAI", needsPuterAuth: true },
+  { id: "puter/claude-3-7-sonnet", label: "Claude 3.7 Sonnet", provider: "Anthropic", needsPuterAuth: true },
+  { id: "puter/gemini-2.5-flash", label: "Gemini 2.5 Flash", provider: "Google", needsPuterAuth: true },
+  { id: "puter/deepseek-chat", label: "DeepSeek Chat", provider: "DeepSeek", needsPuterAuth: true },
+  { id: "puter/deepseek-reasoner", label: "DeepSeek Reasoner", provider: "DeepSeek", needsPuterAuth: true },
+  { id: "puter/grok-3-mini", label: "xAI Grok", provider: "xAI", needsPuterAuth: true },
+  { id: "free/pollinations", label: "Pollinations (Keyless Fallback)", provider: "Pollinations" },
+  { id: "vyom/core", label: "VYOM Core (Local Tools & Knowledge)", provider: "Built-in" },
 ];
 
 type PuterRawModel = {
@@ -174,11 +174,13 @@ export async function runPollinationsKeyless(params: {
   userName: string;
   messages: Msg[];
   responseStyle: ResponseStyle;
+  preferredLanguage?: string;
   customInstructions: string;
   memories: MemoryItem[];
   tasks: TaskItem[];
   notes: NoteItem[];
   trainingItems?: TrainingItem[];
+  documentContext?: string;
   signal?: AbortSignal;
 }): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
   const lastUser = [...params.messages].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -186,17 +188,20 @@ export async function runPollinationsKeyless(params: {
   const systemPrompt = buildSystemPrompt({
     userName: params.userName,
     responseStyle: params.responseStyle,
+    preferredLanguage: params.preferredLanguage,
+    activeProviderLabel: "Pollinations Keyless Text",
     customInstructions: params.customInstructions,
     memories: params.memories,
     tasks: params.tasks,
     notes: params.notes,
     trainingMatches,
+    documentContext: params.documentContext,
     enableUniversalTools: false,
-  }).slice(0, 900);
+  }).slice(0, 1200);
 
   const recent = params.messages
     .slice(-4)
-    .map((m) => `${m.role === "user" ? "User" : "JARVIS"}: ${m.content}`)
+    .map((m) => `${m.role === "user" ? "User" : "VYOM"}: ${m.content}`)
     .join("\n");
 
   const url = `https://text.pollinations.ai/${encodeURIComponent(recent)}?system=${encodeURIComponent(
@@ -230,27 +235,32 @@ export async function runPuterAiTurn(params: {
   userName: string;
   messages: Msg[];
   responseStyle: ResponseStyle;
+  preferredLanguage?: string;
   customInstructions: string;
   memories: MemoryItem[];
   tasks: TaskItem[];
   notes: NoteItem[];
   trainingItems?: TrainingItem[];
+  documentContext?: string;
   signal: AbortSignal;
   callbacks: FreeStreamCallbacks;
 }): Promise<string> {
   const p = await loadPuter();
-  if (!p?.ai?.chat) throw new Error("Free All-AI cloud script failed to load.");
+  if (!p?.ai?.chat) throw new Error("Open-access cloud script failed to load.");
 
   const lastUser = [...params.messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const trainingMatches = retrieveTrainingMatches(lastUser, params.trainingItems ?? [], 4);
   const systemPrompt = buildSystemPrompt({
     userName: params.userName,
     responseStyle: params.responseStyle,
+    preferredLanguage: params.preferredLanguage,
+    activeProviderLabel: params.modelName || "Cloud Model",
     customInstructions: params.customInstructions,
     memories: params.memories,
     tasks: params.tasks,
     notes: params.notes,
     trainingMatches,
+    documentContext: params.documentContext,
     enableUniversalTools: true,
   });
 

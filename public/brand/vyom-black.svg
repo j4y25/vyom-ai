@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="VYOM geometric mark black">
+  <path d="M9 36.5C18.5 29.5 45.5 29.5 55 36.5" stroke="#08090B" stroke-opacity="0.4" stroke-width="2" stroke-linecap="round" />
+  <path d="M12.5 16L32 52L51.5 16H43.2L32 37.2L20.8 16H12.5Z" fill="#08090B" />
+  <path d="M32 9L36.5 17.5L32 23.5L27.5 17.5L32 9Z" fill="#08090B" />
+  <path d="M14 40.5C24.5 46.5 39.5 46.5 50 40.5" stroke="#08090B" stroke-opacity="0.4" stroke-width="1.5" stroke-linecap="round" />
+</svg>

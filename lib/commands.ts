@@ -48,7 +48,7 @@ export function stripWakeWord(input: string): {
 } {
   const trimmed = input.trim();
   const re =
-    /^(?:(?:hey|hi|ok|okay|yo|hello)[\s,]+)?(?:jarvis|jervis|jarves|jarvas|jarviz)\b[\s,.:!?-]*(.*)$/i;
+    /^(?:(?:hey|hi|ok|okay|yo|hello|namaste)[\s,]+)?(?:vyom|viom|weom|vyome)\b[\s,.:!?-]*(.*)$/i;
   const match = trimmed.match(re);
   if (!match) {
     return { woken: false, bareWakeOnly: false, command: trimmed };
@@ -66,8 +66,7 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
   if (!text) return null;
   const lower = text.toLowerCase();
 
-  // UI & Voice lifecycle commands
-  if (/^(new chat|start( a)? new chat|clear chat|clear screen|reset conversation)$/.test(lower)) {
+  if (/^(new chat|new space|start( a)? new (chat|space)|clear (chat|space)|clear screen|reset conversation)$/.test(lower)) {
     return { kind: "new_chat" };
   }
   if (/^(open|show) settings$|^settings$|^configure (api|models?|providers?)$/.test(lower)) {
@@ -76,7 +75,7 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
   if (/^(close|hide|exit) settings$/.test(lower)) {
     return { kind: "close_settings" };
   }
-  if (/^(?:switch\s+to\s+)?(?:immersive|hologram|full\s*3d)\s*mode$|^open 3d( view| mode| core)?$/.test(lower)) {
+  if (/^(?:switch\s+to\s+)?(?:immersive|full\s*3d|orb)\s*mode$|^open 3d( view| mode| orb)?$/.test(lower)) {
     return { kind: "toggle_hud", mode: "immersive" };
   }
   if (/^(?:switch\s+to\s+)?(?:split|standard|normal)\s*mode$/.test(lower)) {
@@ -85,10 +84,10 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
   if (/^(?:switch\s+to\s+)?(?:compact|minimal)\s*mode$/.test(lower)) {
     return { kind: "toggle_hud", mode: "compact" };
   }
-  if (/^(toggle|switch)(?:\s+to)?\s*(3d|hud|hologram)(\s*mode)?$/.test(lower)) {
+  if (/^(toggle|switch)(?:\s+to)?\s*(3d|orb)(\s*mode)?$/.test(lower)) {
     return { kind: "toggle_hud" };
   }
-  if (/^(show|open)\s*(voice\s*)?commands$|^command center$/.test(lower)) {
+  if (/^(show|open)\s*(voice\s*)?commands$|^workspace drawer$/.test(lower)) {
     return { kind: "open_drawer", tab: "commands" };
   }
   if (/^(show|open)\s*(my\s*)?(notes|tasks|todo|to-do|workspace)$/.test(lower)) {
@@ -97,7 +96,7 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
   if (/^(show|open)\s*(my\s*)?(timers?|alarms?)$/.test(lower)) {
     return { kind: "open_drawer", tab: "timers" };
   }
-  if (/^(show|open)\s*(my\s*)?(memory|memories|telemetry)$/.test(lower)) {
+  if (/^(show|open)\s*(my\s*)?(memory|memories|telemetry|usage)$/.test(lower)) {
     return { kind: "open_drawer", tab: "telemetry" };
   }
   if (/^(mute|stop talking|stop speaking|be quiet|quiet|silence|shut up)$/.test(lower)) {
@@ -115,13 +114,10 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
   if (/^(copy( that| last( response)?)?)$/.test(lower)) {
     return { kind: "copy_last" };
   }
-
-  // System diagnostics
-  if (/^(system status|status report|diagnostics|health check|jarvis status)$/.test(lower)) {
+  if (/^(system status|status report|diagnostics|health check|vyom status)$/.test(lower)) {
     return { kind: "system_status" };
   }
 
-  // Timers
   if (/^(cancel|stop|clear|delete)\s*(all\s*)?(the\s*)?timers?$/.test(lower)) {
     return { kind: "cancel_timer" };
   }
@@ -133,18 +129,14 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
     if (/\d/.test(rawDuration)) return { kind: "set_timer", rawDuration };
   }
 
-  // Weather
   const wxMatch = text.match(
     /^(?:what(?:'s| is)\s+the\s+)?weather(?:\s+(?:like\s+)?(?:in|for|at)\s+(.+))?$|^(?:weather\s+)?forecast\s+(?:in|for)\s+(.+)$/i
   );
   if (wxMatch) {
-    return { kind: "weather", location: (wxMatch[1] ?? wxMatch[2] ?? "New York").trim() };
+    return { kind: "weather", location: (wxMatch[1] ?? wxMatch[2] ?? "Ahmedabad").trim() };
   }
 
-  // Time & Date
-  const timeCityMatch = text.match(
-    /^(?:what(?:'s| is)\s+the\s+)?time\s+(?:in|at)\s+(.+)$/i
-  );
+  const timeCityMatch = text.match(/^(?:what(?:'s| is)\s+the\s+)?time\s+(?:in|at)\s+(.+)$/i);
   if (timeCityMatch) {
     return { kind: "time", city: timeCityMatch[1].trim() };
   }
@@ -156,7 +148,6 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
     return { kind: "time" };
   }
 
-  // Notes, Tasks & Memory
   const noteMatch = text.match(/^(?:take a note|save a note|add note|note that)[:\s]+(.+)$/i);
   if (noteMatch) return { kind: "add_note", content: noteMatch[1].trim() };
 
@@ -169,13 +160,11 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
   const remMatch = text.match(/^remember(?:\s+that)?[:\s]+(.+)$/i);
   if (remMatch) return { kind: "remember", fact: remMatch[1].trim() };
 
-  // Model switching
   const modelMatch = text.match(/^(?:switch|change)\s+model\s+(?:to\s+)?(.+)$|^use\s+model\s+(.+)$/i);
   if (modelMatch) {
     return { kind: "switch_model", query: (modelMatch[1] ?? modelMatch[2] ?? "").trim() };
   }
 
-  // Web searches & site launches
   const googleMatch = text.match(/^(?:search\s+google\s+for|google\s+search|google)\s+(.+)$/i);
   if (googleMatch) return { kind: "search_web", engine: "google", query: googleMatch[1].trim() };
 
@@ -199,7 +188,6 @@ export function matchVoiceCommand(rawInput: string): VoiceCommandMatch | null {
     }
   }
 
-  // Pure math or unit/currency conversions
   const calcPrefix = text.match(/^(?:calculate|compute|convert)\s+(.+)$/i);
   if (calcPrefix) {
     return { kind: "calculate", expression: calcPrefix[1].trim() };
@@ -233,9 +221,9 @@ export function parseTimerDuration(text: string): { seconds: number; label: stri
   if (total <= 0) return null;
 
   const labelMatch = text.match(/(?:for|named|called|label(?:ed)?)\s+([a-zA-Z0-9 _-]{2,40})$/i);
-  let label = labelMatch ? labelMatch[1].trim() : "JARVIS Timer";
+  let label = labelMatch ? labelMatch[1].trim() : "VYOM Timer";
   if (/^\d+\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?|h|m|s)/i.test(label)) {
-    label = "JARVIS Timer";
+    label = "VYOM Timer";
   }
   return { seconds: Math.min(total, 86400), label };
 }
@@ -251,8 +239,8 @@ export function formatDuration(totalSec: number): string {
 }
 
 export const VOICE_COMMAND_EXAMPLES = [
-  { category: "Voice & HUD", phrases: ["Hey Jarvis, go to sleep", "Switch to 3D mode", "New chat", "Mute / Unmute", "Repeat that"] },
-  { category: "Timers & Utilities", phrases: ["Set a timer for 5 minutes for coffee", "Cancel timer", "What's the weather in Mumbai?", "Calculate 18% of 4250", "Convert 100 USD to INR"] },
-  { category: "Notes, Tasks & Memory", phrases: ["Add task deploy Jarvis live", "Take a note: meeting at 4 PM", "Remember that I prefer TypeScript", "Show my tasks"] },
+  { category: "Voice & Orb", phrases: ["Hey Vyom, go to sleep", "Switch to orb mode", "New space", "Mute / Unmute", "Repeat that"] },
+  { category: "Timers & Utilities", phrases: ["Set a timer for 5 minutes for focus", "Cancel timer", "What's the weather in Ahmedabad?", "Calculate 18% of 4250", "Convert 100 USD to INR"] },
+  { category: "Notes, Tasks & Memory", phrases: ["Add task review VYOM docs", "Take a note: meeting at 4 PM", "Remember that I prefer TypeScript", "Show my tasks"] },
   { category: "Web & Knowledge", phrases: ["Open YouTube", "Search Google for Next.js 15", "Search Wikipedia for quantum computing", "System status"] },
 ];

@@ -1,16 +1,21 @@
 import { cookies } from "next/headers";
 import { db } from "./db";
 import { decryptSecret, encryptSecret, maskSecret } from "./auth";
+import { getBudgetSnapshot, readBudgetEnvConfig } from "./budget";
+import { SARVAM_CHAT_MODELS } from "./sarvam";
 import type {
+  FontScale,
   ProviderStatus,
   ResponseStyle,
+  RoutingMode,
   StoredProviderSecrets,
+  ThemeAppearance,
   UserSettingsPublic,
   VoiceSettings,
 } from "./types";
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
-  autoSpeak: true,
+  autoSpeak: false,
   wakeWordEnabled: false,
   continuousMode: false,
   reviewBeforeSend: false,
@@ -18,6 +23,17 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   rate: 1.05,
   pitch: 1.0,
   hudMode: "split",
+  preferredLanguage: "en-IN",
+  autoDetectLanguage: false,
+  ttsEngine: "browser",
+  sarvamSpeaker: "shubh",
+  routingMode: "budget-safe",
+  theme: "obsidian",
+  reducedMotion: false,
+  fontSize: "md",
+  saveHistory: true,
+  audioPrivacyConsent: false,
+  disabledProviders: [],
 };
 
 const splitList = (s?: string) =>
@@ -31,6 +47,9 @@ export type ResolvedRuntimeConfig = {
   responseStyle: ResponseStyle;
   customInstructions: string;
   voice: VoiceSettings;
+  sarvamKey: string;
+  sarvamEnabled: boolean;
+  sarvamModels: string[];
   ollamaBaseUrl: string;
   geminiKey: string;
   geminiModels: string[];
@@ -48,7 +67,8 @@ export type ResolvedRuntimeConfig = {
 
 async function readSettingsCookie(userId: string): Promise<Record<string, unknown> | null> {
   try {
-    const raw = (await cookies()).get("jarvis_cfg")?.value;
+    const jar = await cookies();
+    const raw = jar.get("vyom_cfg")?.value || jar.get("jarvis_cfg")?.value;
     if (!raw) return null;
     const dec = decryptSecret(raw);
     if (!dec) return null;
@@ -65,6 +85,7 @@ export async function getResolvedConfig(userId: string): Promise<ResolvedRuntime
   const doc = dbDoc ?? (await readSettingsCookie(userId));
   const stored = (doc?.providers ?? {}) as StoredProviderSecrets;
   const env = process.env;
+  const budgetCfg = readBudgetEnvConfig();
 
   const pickSecret = (enc: string | undefined, envVal: string | undefined) => {
     const dec = decryptSecret(enc).trim();
@@ -73,6 +94,10 @@ export async function getResolvedConfig(userId: string): Promise<ResolvedRuntime
     if (ev) return { value: ev, source: "env" as const };
     return { value: "", source: "none" as const };
   };
+
+  // Sarvam credentials MUST stay exclusively backend env-configured
+  const sarvamKey = (env.SARVAM_API_KEY ?? "").trim();
+  const sarvamModelsEnv = splitList(env.SARVAM_CHAT_MODEL);
 
   const gemini = pickSecret(stored.geminiKey, env.GEMINI_API_KEY || env.GOOGLE_API_KEY);
   const openai = pickSecret(stored.openaiKey, env.OPENAI_API_KEY);
@@ -93,6 +118,15 @@ export async function getResolvedConfig(userId: string): Promise<ResolvedRuntime
   const groqModels = splitList(stored.groqModels || env.GROQ_MODELS);
   const openrouterModels = splitList(stored.openrouterModels || env.OPENROUTER_MODELS);
 
+  const rawVoice = (doc?.voice as Partial<VoiceSettings> | undefined) ?? {};
+  const routingMode: RoutingMode =
+    rawVoice.routingMode && ["auto", "manual", "local-only", "budget-safe"].includes(rawVoice.routingMode)
+      ? rawVoice.routingMode
+      : "budget-safe";
+  const theme: ThemeAppearance = rawVoice.theme === "graphite" ? "graphite" : "obsidian";
+  const fontSize: FontScale =
+    rawVoice.fontSize === "sm" || rawVoice.fontSize === "lg" ? rawVoice.fontSize : "md";
+
   return {
     preferredModel: String(doc?.preferredModel ?? ""),
     responseStyle: (["balanced", "concise-voice", "deep-technical", "creative"].includes(
@@ -103,8 +137,18 @@ export async function getResolvedConfig(userId: string): Promise<ResolvedRuntime
     customInstructions: String(doc?.customInstructions ?? ""),
     voice: {
       ...DEFAULT_VOICE_SETTINGS,
-      ...((doc?.voice as Partial<VoiceSettings> | undefined) ?? {}),
+      ...rawVoice,
+      routingMode,
+      theme,
+      fontSize,
+      ttsEngine: rawVoice.ttsEngine === "sarvam" ? "sarvam" : "browser",
+      disabledProviders: Array.isArray(rawVoice.disabledProviders)
+        ? rawVoice.disabledProviders.map(String)
+        : [],
     },
+    sarvamKey,
+    sarvamEnabled: budgetCfg.sarvamEnabled,
+    sarvamModels: sarvamModelsEnv.length ? sarvamModelsEnv : [...SARVAM_CHAT_MODELS],
     ollamaBaseUrl: ollamaUrl,
     geminiKey: gemini.value,
     geminiModels: geminiModels.length
@@ -126,6 +170,7 @@ export async function getResolvedConfig(userId: string): Promise<ResolvedRuntime
       ? openrouterModels
       : ["openai/gpt-4o-mini", "anthropic/claude-3.7-sonnet", "google/gemini-2.5-flash"],
     sources: {
+      sarvam: sarvamKey ? "env" : "none",
       gemini: gemini.source,
       openai: openai.source,
       anthropic: anthropic.source,
@@ -158,83 +203,125 @@ export async function listAvailableModels(userId: string): Promise<{
   config: ResolvedRuntimeConfig;
 }> {
   const cfg = await getResolvedConfig(userId);
-  const ollamaModels = await discoverOllamaModels(cfg.ollamaBaseUrl);
+  const disabled = new Set(cfg.voice.disabledProviders ?? []);
+  const ollamaModels = disabled.has("ollama") ? [] : await discoverOllamaModels(cfg.ollamaBaseUrl);
+  const sarvamActive = cfg.sarvamEnabled && !disabled.has("sarvam");
 
   const providers: ProviderStatus[] = [
     {
-      id: "jarvis",
-      name: "JARVIS Neural Core (Built-in)",
+      id: "vyom",
+      name: "VYOM Local Core (Tools & Knowledge)",
       configured: true,
+      enabled: true,
+      capabilities: ["chat", "tools", "knowledge", "zero-cost"],
       source: "builtin",
-      models: ["jarvis/neural-core"],
+      models: ["vyom/core"],
     },
     {
-      id: "gemini",
-      name: "Google Gemini",
-      configured: Boolean(cfg.geminiKey),
-      source: cfg.sources.gemini,
-      maskedKey: maskSecret(cfg.geminiKey),
-      models: cfg.geminiKey ? cfg.geminiModels.map((m) => `gemini/${m}`) : [],
-    },
-    {
-      id: "openai",
-      name: "OpenAI / Compatible",
-      configured: Boolean(cfg.openaiKey),
-      source: cfg.sources.openai,
-      maskedKey: maskSecret(cfg.openaiKey),
-      baseUrl: cfg.openaiBaseUrl,
-      models: cfg.openaiKey ? cfg.openaiModels.map((m) => `openai/${m}`) : [],
-    },
-    {
-      id: "anthropic",
-      name: "Anthropic Claude",
-      configured: Boolean(cfg.anthropicKey),
-      source: cfg.sources.anthropic,
-      maskedKey: maskSecret(cfg.anthropicKey),
-      models: cfg.anthropicKey ? cfg.anthropicModels.map((m) => `anthropic/${m}`) : [],
-    },
-    {
-      id: "groq",
-      name: "Groq Cloud (Ultra-Fast Voice)",
-      configured: Boolean(cfg.groqKey),
-      source: cfg.sources.groq,
-      maskedKey: maskSecret(cfg.groqKey),
-      models: cfg.groqKey ? cfg.groqModels.map((m) => `groq/${m}`) : [],
-    },
-    {
-      id: "openrouter",
-      name: "OpenRouter",
-      configured: Boolean(cfg.openrouterKey),
-      source: cfg.sources.openrouter,
-      maskedKey: maskSecret(cfg.openrouterKey),
-      models: cfg.openrouterKey ? cfg.openrouterModels.map((m) => `openrouter/${m}`) : [],
+      id: "sarvam",
+      name: "Sarvam AI (Indic Languages, STT, TTS, Translate)",
+      configured: Boolean(cfg.sarvamKey),
+      enabled: sarvamActive,
+      capabilities: ["chat", "indic", "stt", "tts", "translate"],
+      source: cfg.sources.sarvam,
+      maskedKey: maskSecret(cfg.sarvamKey),
+      models: sarvamActive ? cfg.sarvamModels.map((m) => `sarvam/${m}`) : [],
+      note: !cfg.sarvamKey
+        ? "Backend SARVAM_API_KEY not configured."
+        : !cfg.sarvamEnabled
+        ? "SARVAM_ENABLED is false (₹0 budget guard active)."
+        : disabled.has("sarvam")
+        ? "Paused by user kill-switch."
+        : "Active within zero-budget caps.",
     },
     {
       id: "ollama",
       name: "Ollama (Local LLM)",
       configured: ollamaModels.length > 0,
+      enabled: !disabled.has("ollama") && ollamaModels.length > 0,
+      capabilities: ["chat", "local", "zero-cost"],
       source: cfg.sources.ollama,
       baseUrl: cfg.ollamaBaseUrl,
       models: ollamaModels,
     },
+    {
+      id: "gemini",
+      name: "Google Gemini",
+      configured: Boolean(cfg.geminiKey),
+      enabled: Boolean(cfg.geminiKey) && !disabled.has("gemini"),
+      capabilities: ["chat", "reasoning", "tools"],
+      source: cfg.sources.gemini,
+      maskedKey: maskSecret(cfg.geminiKey),
+      models: cfg.geminiKey && !disabled.has("gemini") ? cfg.geminiModels.map((m) => `gemini/${m}`) : [],
+    },
+    {
+      id: "openai",
+      name: "OpenAI / Compatible",
+      configured: Boolean(cfg.openaiKey),
+      enabled: Boolean(cfg.openaiKey) && !disabled.has("openai"),
+      capabilities: ["chat", "reasoning", "tools"],
+      source: cfg.sources.openai,
+      maskedKey: maskSecret(cfg.openaiKey),
+      baseUrl: cfg.openaiBaseUrl,
+      models: cfg.openaiKey && !disabled.has("openai") ? cfg.openaiModels.map((m) => `openai/${m}`) : [],
+    },
+    {
+      id: "anthropic",
+      name: "Anthropic Claude",
+      configured: Boolean(cfg.anthropicKey),
+      enabled: Boolean(cfg.anthropicKey) && !disabled.has("anthropic"),
+      capabilities: ["chat", "reasoning", "tools"],
+      source: cfg.sources.anthropic,
+      maskedKey: maskSecret(cfg.anthropicKey),
+      models:
+        cfg.anthropicKey && !disabled.has("anthropic")
+          ? cfg.anthropicModels.map((m) => `anthropic/${m}`)
+          : [],
+    },
+    {
+      id: "groq",
+      name: "Groq Cloud",
+      configured: Boolean(cfg.groqKey),
+      enabled: Boolean(cfg.groqKey) && !disabled.has("groq"),
+      capabilities: ["chat", "fast", "tools"],
+      source: cfg.sources.groq,
+      maskedKey: maskSecret(cfg.groqKey),
+      models: cfg.groqKey && !disabled.has("groq") ? cfg.groqModels.map((m) => `groq/${m}`) : [],
+    },
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      configured: Boolean(cfg.openrouterKey),
+      enabled: Boolean(cfg.openrouterKey) && !disabled.has("openrouter"),
+      capabilities: ["chat", "multi-model"],
+      source: cfg.sources.openrouter,
+      maskedKey: maskSecret(cfg.openrouterKey),
+      models:
+        cfg.openrouterKey && !disabled.has("openrouter")
+          ? cfg.openrouterModels.map((m) => `openrouter/${m}`)
+          : [],
+    },
   ];
 
-  // Prioritize real frontier/local models first if configured, then built-in neural-core so it always works
-  const cloudAndLocal = providers.filter((p) => p.id !== "jarvis").flatMap((p) => p.models);
-  const models = [...cloudAndLocal, "jarvis/neural-core"];
+  const external = providers.filter((p) => p.id !== "vyom").flatMap((p) => p.models);
+  const models = [...external, "vyom/core"];
   return { models, providers, config: cfg };
 }
 
 export async function getUserSettingsPublic(userId: string): Promise<UserSettingsPublic> {
   const { models, providers, config } = await listAvailableModels(userId);
+  const budget = await getBudgetSnapshot(userId, config.voice.disabledProviders ?? []);
   const isClientFree =
     config.preferredModel === "free/auto" ||
     config.preferredModel === "free/pollinations" ||
     config.preferredModel.startsWith("puter/");
   const preferred =
-    config.preferredModel && (isClientFree || models.includes(config.preferredModel))
-      ? config.preferredModel
-      : models.find((m) => m !== "jarvis/neural-core") ?? "free/auto";
+    config.preferredModel &&
+    (isClientFree || models.includes(config.preferredModel) || config.preferredModel === "jarvis/neural-core")
+      ? config.preferredModel === "jarvis/neural-core"
+        ? "vyom/core"
+        : config.preferredModel
+      : models.find((m) => m !== "vyom/core") ?? "free/auto";
 
   return {
     preferredModel: preferred,
@@ -242,6 +329,7 @@ export async function getUserSettingsPublic(userId: string): Promise<UserSetting
     customInstructions: config.customInstructions,
     voice: config.voice,
     providers,
+    budget,
   };
 }
 
@@ -328,7 +416,7 @@ export async function saveUserSettings(userId: string, body: SaveSettingsPayload
       const compact = { ...updateDoc, customInstructions: updateDoc.customInstructions.slice(0, 600) };
       const enc = encryptSecret(JSON.stringify(compact));
       if (enc.length < 3800) {
-        (await cookies()).set("jarvis_cfg", enc, {
+        (await cookies()).set("vyom_cfg", enc, {
           httpOnly: true,
           sameSite: "lax",
           secure:

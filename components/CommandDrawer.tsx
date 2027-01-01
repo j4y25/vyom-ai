@@ -98,11 +98,11 @@ export function CommandDrawer({
   }
 
   return (
-    <aside className="hud-drawer" aria-label="JARVIS Command Center">
+    <aside className="hud-drawer" aria-label="VYOM Utilities Drawer">
       <div className="drawer-head">
         <div>
-          <h3>COMMAND CENTER</h3>
-          <span className="drawer-sub">Voice, Timers, Workspace & Memory</span>
+          <h3>UTILITIES &amp; MEMORY</h3>
+          <span className="drawer-sub">Voice, Timers, Tasks &amp; Telemetry</span>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close drawer">
           <X size={16} />
@@ -144,8 +144,8 @@ export function CommandDrawer({
         {tab === "commands" && (
           <div className="drawer-section">
             <p className="hint-text">
-              Click any phrase below to execute immediately, or speak it aloud with the microphone or{" "}
-              <strong>&ldquo;Hey Jarvis&rdquo;</strong> wake word.
+              Click any phrase below to run immediately, or speak it aloud with the microphone or{" "}
+              <strong>&ldquo;Hey Vyom&rdquo;</strong> wake word.
             </p>
             {VOICE_COMMAND_EXAMPLES.map((group) => (
               <div key={group.category} className="cmd-group">
@@ -156,7 +156,7 @@ export function CommandDrawer({
                       key={phrase}
                       type="button"
                       className="cmd-chip"
-                      onClick={() => onRunPhrase(phrase.replace(/^Hey Jarvis,\s*/i, ""))}
+                      onClick={() => onRunPhrase(phrase.replace(/^Hey Vyom,\s*/i, ""))}
                     >
                       {phrase}
                     </button>
@@ -387,7 +387,7 @@ export function CommandDrawer({
               ))}
               {memories.length === 0 && (
                 <p className="empty-mini">
-                  Tell JARVIS &ldquo;Remember that I prefer concise Python code&rdquo; to build long-term memory.
+                  Tell VYOM &ldquo;Remember that I prefer concise Python code&rdquo; to build workspace memory.
                 </p>
               )}
             </div>

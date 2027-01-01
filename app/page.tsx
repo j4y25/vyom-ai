@@ -2,18 +2,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
+  AudioLines,
   Box,
   Check,
   Copy,
   Download,
   Edit3,
+  FileText,
+  Globe,
   GraduationCap,
+  Languages,
   LayoutGrid,
   LogOut,
+  MessageSquare,
   Mic,
   MicOff,
   PanelLeft,
+  Paperclip,
+  Pause,
   Pin,
+  Play,
   Plus,
   Radio,
   RefreshCw,
@@ -21,6 +29,8 @@ import {
   Settings,
   Sparkles,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Volume2,
   VolumeX,
@@ -28,12 +38,15 @@ import {
 } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { CommandDrawer, type DrawerTab } from "@/components/CommandDrawer";
-import { JarvisCore3D, type CoreState } from "@/components/JarvisCore3D";
+import { LandingView } from "@/components/LandingView";
 import { MarkdownView } from "@/components/MarkdownView";
 import { SettingsModal } from "@/components/SettingsModal";
 import { ToolResultCard } from "@/components/ToolResultCard";
 import { TrainingModal } from "@/components/TrainingModal";
-import { useJarvisVoice } from "@/hooks/useJarvisVoice";
+import { TranslatePanel } from "@/components/TranslatePanel";
+import { VyomLogo } from "@/components/VyomLogo";
+import { VyomOrb3D, type CoreState } from "@/components/VyomOrb3D";
+import { useVyomVoice } from "@/hooks/useVyomVoice";
 import {
   clientMakeId,
   deleteLocalChat,
@@ -52,6 +65,7 @@ import {
   parseTimerDuration,
   stripWakeWord,
 } from "@/lib/commands";
+import { wrapUntrustedDocumentContext } from "@/lib/documents";
 import {
   DEFAULT_FREE_MODELS,
   ensurePuterSession,
@@ -62,6 +76,9 @@ import {
   runPuterAiTurn,
   type FreeModelOption,
 } from "@/lib/free-ai";
+import { animateWorkspaceMount } from "@/lib/motion";
+import { formatProviderAttribution } from "@/lib/providers";
+import { SARVAM_LANGUAGES } from "@/lib/sarvam";
 import { chunkKnowledgeDoc, retrieveTrainingMatches, toFineTuneJsonl } from "@/lib/training";
 import type {
   ClientAction,
@@ -76,13 +93,14 @@ import type {
   TimerItem,
   ToolTrace,
   TrainingItem,
+  UploadedDoc,
   UserProfile,
   UserSettingsPublic,
   VoiceSettings,
 } from "@/lib/types";
 
 const DEFAULT_VOICE: VoiceSettings = {
-  autoSpeak: true,
+  autoSpeak: false,
   wakeWordEnabled: false,
   continuousMode: false,
   reviewBeforeSend: false,
@@ -90,17 +108,40 @@ const DEFAULT_VOICE: VoiceSettings = {
   rate: 1.05,
   pitch: 1.0,
   hudMode: "split",
+  preferredLanguage: "en-IN",
+  autoDetectLanguage: false,
+  ttsEngine: "browser",
+  sarvamSpeaker: "shubh",
+  routingMode: "budget-safe",
+  theme: "obsidian",
+  reducedMotion: false,
+  fontSize: "md",
+  saveHistory: true,
+  audioPrivacyConsent: false,
+  disabledProviders: [],
 };
+
+const SUGGESTED_PROMPTS = [
+  "Explain a difficult concept.",
+  "Help me write better code.",
+  "Teach me something new.",
+  "Translate this into Gujarati.",
+  "Analyse a document.",
+  "Help me prepare for an interview.",
+];
 
 export default function Home() {
   const [authed, setAuthed] = useState<boolean>();
+  const [showOverview, setShowOverview] = useState(false);
+  const [workspaceMode, setWorkspaceMode] = useState<"chat" | "translate">("chat");
+
   const [user, setUser] = useState<UserProfile | null>(null);
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [puterModels, setPuterModels] = useState<FreeModelOption[]>([]);
   const [puterSignedIn, setPuterSignedIn] = useState(false);
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState("free/auto");
   const [settings, setSettings] = useState<UserSettingsPublic | null>(null);
   const [usage, setUsage] = useState({ used: 0, limit: 200 });
   const [dbInfo, setDbInfo] = useState({ engine: "local-vault", detail: "Initializing..." });
@@ -112,11 +153,16 @@ export default function Home() {
   const [statusBanner, setStatusBanner] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [attachedDocs, setAttachedDocs] = useState<UploadedDoc[]>([]);
+  const [useDocsInChat, setUseDocsInChat] = useState(true);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [trainingItems, setTrainingItems] = useState<TrainingItem[]>([]);
   const [timers, setTimers] = useState<TimerItem[]>([]);
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("commands");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -127,13 +173,30 @@ export default function Home() {
   const [editingTitleVal, setEditingTitleVal] = useState("");
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [hudMode, setHudMode] = useState<HudMode>("split");
+  const [sttMode, setSttMode] = useState<"transcribe" | "translate" | "codemix">("transcribe");
 
+  const shellRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const wakeInitRef = useRef(false);
 
   const voiceSettings = settings?.voice ?? DEFAULT_VOICE;
+  const sarvamEnabled = Boolean(settings?.budget?.sarvamEnabled);
+  const maxAudioSeconds = settings?.budget?.maxAudioSeconds ?? 30;
+
+  useEffect(() => {
+    const html = document.documentElement;
+    html.setAttribute("data-theme", voiceSettings.theme || "obsidian");
+    html.setAttribute("data-font-size", voiceSettings.fontSize || "md");
+    html.setAttribute("data-reduced-motion", voiceSettings.reducedMotion ? "true" : "false");
+  }, [voiceSettings.fontSize, voiceSettings.reducedMotion, voiceSettings.theme]);
+
+  useEffect(() => {
+    if (!authed || showOverview) return;
+    return animateWorkspaceMount(shellRef.current, Boolean(voiceSettings.reducedMotion));
+  }, [authed, showOverview, voiceSettings.reducedMotion]);
 
   const refreshWorkspace = useCallback(
     async (userIdOverride?: string, isPersistentOverride?: boolean) => {
@@ -242,12 +305,15 @@ export default function Home() {
   );
 
   const handleExportJsonl = useCallback(() => {
-    const jsonl = toFineTuneJsonl(trainingItems);
+    const jsonl = toFineTuneJsonl(
+      trainingItems,
+      "You are VYOM, an independent multilingual AI assistant."
+    );
     const blob = new Blob([jsonl || ""], { type: "application/jsonl;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "jarvis-training-dataset.jsonl";
+    a.download = "vyom-training-dataset.jsonl";
     a.click();
     URL.revokeObjectURL(url);
   }, [trainingItems]);
@@ -260,7 +326,7 @@ export default function Home() {
     }
     if (!r.ok) {
       setAuthed(false);
-      setError("Could not load JARVIS session.");
+      setError("Could not load VYOM workspace session.");
       return;
     }
     const d = (await r.json()) as {
@@ -282,7 +348,7 @@ export default function Home() {
     setDbInfo(d.db ?? { engine: "local-vault", detail: "" });
     setHudMode((prev) => d.settings?.voice?.hudMode ?? prev);
     setModel((cur) => {
-      if (cur) return cur;
+      if (cur && cur !== "jarvis/neural-core") return cur;
       if (d.settings?.preferredModel) return d.settings.preferredModel;
       return "free/auto";
     });
@@ -290,10 +356,9 @@ export default function Home() {
   }, [refreshWorkspace]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
 
-  // Preload Puter Free All-AI catalog in background (0 API keys required)
   useEffect(() => {
     if (!authed) return;
     let active = true;
@@ -310,18 +375,26 @@ export default function Home() {
   }, [authed]);
 
   const allModelOptions = useMemo<FreeModelOption[]>(() => {
+    const serverOptions: FreeModelOption[] = models
+      .filter((m) => m !== "vyom/core" && m !== "jarvis/neural-core")
+      .map((mid) => {
+        const attr = formatProviderAttribution(mid);
+        return { id: mid, label: `${attr.providerName} · ${attr.modelLabel}`, provider: attr.providerName };
+      });
     const base = puterModels.length
       ? [
           DEFAULT_FREE_MODELS[0],
+          ...serverOptions,
           ...puterModels,
           ...DEFAULT_FREE_MODELS.filter((m) => !m.id.startsWith("puter/") && m.id !== "free/auto"),
         ]
-      : DEFAULT_FREE_MODELS;
-    const seen = new Set(base.map((m) => m.id));
-    const extras: FreeModelOption[] = models
-      .filter((id) => id !== "jarvis/neural-core" && !seen.has(id))
-      .map((id) => ({ id, label: id, provider: "Server" }));
-    return [...base, ...extras];
+      : [DEFAULT_FREE_MODELS[0], ...serverOptions, ...DEFAULT_FREE_MODELS.slice(1)];
+    const seen = new Set<string>();
+    return base.filter((opt) => {
+      if (seen.has(opt.id)) return false;
+      seen.add(opt.id);
+      return true;
+    });
   }, [models, puterModels]);
 
   const handleConnectPuter = useCallback(async () => {
@@ -375,14 +448,17 @@ export default function Home() {
   }, []);
 
   const handleActionRef = useRef<(action: ClientAction) => void>(() => {});
-  const sendPromptRef = useRef<
-    (text: string, opts?: { trimToIndex?: number; fromVoice?: boolean }) => Promise<void>
-  >(async () => {});
+  const handleCommandOrChatRef = useRef<(text: string, fromVoice?: boolean) => Promise<void>>(
+    async () => {}
+  );
 
   const onVoiceTranscript = useCallback(
-    (transcript: string) => {
-      if (voiceSettings.reviewBeforeSend) {
-        setDraft(transcript);
+    (transcript: string, meta?: { detectedLanguage?: string; provider?: string }) => {
+      if (meta?.provider) {
+        setStatusBanner(`Recognized via ${meta.provider}`);
+      }
+      if (voiceSettings.reviewBeforeSend || meta?.provider?.includes("Sarvam")) {
+        setDraft((prev) => (prev ? `${prev} ${transcript}` : transcript));
         textareaRef.current?.focus();
         return;
       }
@@ -392,13 +468,14 @@ export default function Home() {
   );
 
   const onWakeOnly = useCallback(() => {
-    setStatusBanner("Yes, I'm listening...");
+    setStatusBanner("Listening...");
   }, []);
 
-  const voice = useJarvisVoice({
+  const voice = useVyomVoice({
     settings: voiceSettings,
     onTranscript: onVoiceTranscript,
     onWakeOnly,
+    maxAudioSeconds,
   });
 
   useEffect(() => {
@@ -418,7 +495,7 @@ export default function Home() {
       );
       if (finishedLabel) {
         voice.playTone("timer");
-        voice.speak(`Timer complete: ${finishedLabel}.`, true);
+        void voice.speak(`Timer complete: ${finishedLabel}.`, false);
         setStatusBanner(`Timer complete: ${finishedLabel}`);
       }
     }, 1000);
@@ -439,7 +516,6 @@ export default function Home() {
       responseStyle?: ResponseStyle;
       customInstructions?: string;
       voice?: Partial<VoiceSettings>;
-      providers?: Record<string, unknown>;
       name?: string;
     }) => {
       if (patch.name) {
@@ -459,9 +535,7 @@ export default function Home() {
       setSettings(data.settings);
       setModels(data.models);
       if (data.settings.voice.hudMode) setHudMode(data.settings.voice.hudMode);
-      if (patch.preferredModel) {
-        setModel(patch.preferredModel);
-      }
+      if (patch.preferredModel) setModel(patch.preferredModel);
       if (patch.voice && "wakeWordEnabled" in patch.voice) {
         voice.toggleWakeMode(Boolean(patch.voice.wakeWordEnabled));
       }
@@ -473,6 +547,7 @@ export default function Home() {
   const openConvo = useCallback(
     async (next: string | null) => {
       if (busy) return;
+      setWorkspaceMode("chat");
       setError("");
       setStatusBanner("");
       setId(next);
@@ -482,24 +557,22 @@ export default function Home() {
         return;
       }
       const localMatch = user ? loadLocalChats(user._id).find((c) => c._id === next) : undefined;
-      if (localMatch?.messages?.length) {
-        setMsgs(localMatch.messages);
-      }
+      if (localMatch?.messages?.length) setMsgs(localMatch.messages);
       const r = await fetch(`/api/conversations?id=${next}`);
       if (!r.ok) {
-        if (!localMatch) setError("Could not load conversation.");
+        if (!localMatch) setError("Could not load Space.");
         return;
       }
       const data = (await r.json()) as { messages?: Msg[] };
       const serverMsgs = data.messages ?? [];
       if (!localMatch || serverMsgs.length >= localMatch.messages.length) {
         setMsgs(serverMsgs);
-        if (user && serverMsgs.length > 0) {
+        if (user && serverMsgs.length > 0 && voiceSettings.saveHistory !== false) {
           upsertLocalChat(user._id, { _id: next, messages: serverMsgs });
         }
       }
     },
-    [busy, user]
+    [busy, user, voiceSettings.saveHistory]
   );
 
   const executeClientAction = useCallback(
@@ -508,7 +581,7 @@ export default function Home() {
       switch (action.type) {
         case "set_timer": {
           const seconds = Number(payload.seconds ?? 60);
-          const label = String(payload.label ?? action.label ?? "JARVIS Timer");
+          const label = String(payload.label ?? action.label ?? "VYOM Timer");
           addTimer(seconds, label);
           setDrawerTab("timers");
           setDrawerOpen(true);
@@ -544,15 +617,47 @@ export default function Home() {
   );
   handleActionRef.current = executeClientAction;
 
+  const handleAttachFile = useCallback(async (file: File | undefined) => {
+    if (!file) return;
+    setError("");
+    setUploadingDoc(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/documents", { method: "POST", body: form });
+      const data = (await res.json().catch(() => ({}))) as {
+        document?: UploadedDoc;
+        error?: string;
+      };
+      if (!res.ok || !data.document) {
+        throw new Error(data.error || "Could not process attached file.");
+      }
+      setAttachedDocs((prev) => [data.document!, ...prev.filter((d) => d.name !== data.document!.name)].slice(0, 4));
+      setUseDocsInChat(true);
+      setStatusBanner(`Extracted ${data.document.name} locally (${data.document.charCount} chars)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Document upload failed.");
+    } finally {
+      setUploadingDoc(false);
+    }
+  }, []);
+
   const sendPrompt = useCallback(
     async (contentInput: string, opts?: { trimToIndex?: number; fromVoice?: boolean }) => {
       const content = contentInput.trim();
       if (!content || !model || busy) return;
 
+      if (content === "Analyse a document." && attachedDocs.length === 0) {
+        fileInputRef.current?.click();
+        setStatusBanner("Select a PDF, TXT, MD, CSV, JSON, or code file to inspect.");
+        return;
+      }
+
       voice.stopSpeaking();
+      setWorkspaceMode("chat");
       setBusy(true);
       setError("");
-      setStatusBanner("Thinking...");
+      setStatusBanner("Processing...");
       setDraft("");
 
       const baseMsgs =
@@ -560,14 +665,17 @@ export default function Home() {
       const convoId = id ?? clientMakeId();
       if (!id) setId(convoId);
 
+      const activeDocs = useDocsInChat ? attachedDocs : [];
       const userMsg: Msg = {
         role: "user",
         content,
+        language: voiceSettings.preferredLanguage,
+        attachmentNames: activeDocs.length ? activeDocs.map((d) => d.name) : undefined,
         createdAt: new Date().toISOString(),
       };
       const withUser = [...baseMsgs, userMsg];
       setMsgs(withUser);
-      if (user?._id) {
+      if (user?._id && voiceSettings.saveHistory !== false) {
         upsertLocalChat(user._id, { _id: convoId, model, messages: withUser });
       }
 
@@ -576,6 +684,7 @@ export default function Home() {
       const collectedTools: ToolTrace[] = [];
       const collectedActions: ClientAction[] = [];
       let usedModel = model;
+      let usedProvider = formatProviderAttribution(model).providerName;
       let latencyMs: number | undefined;
       const startedAt = Date.now();
 
@@ -585,23 +694,31 @@ export default function Home() {
           role: "assistant" as const,
           content: assistantText,
           model: usedModel,
+          provider: usedProvider,
+          language: voiceSettings.preferredLanguage,
           tools: collectedTools.length ? [...collectedTools] : undefined,
           actions: collectedActions.length ? [...collectedActions] : undefined,
           latencyMs,
         },
       ];
 
-      const syncAssistant = () => {
-        setMsgs(buildFinalMsgs());
-      };
+      const syncAssistant = () => setMsgs(buildFinalMsgs());
 
-      const persistLocalAndServer = async (finalModel: string, finalText: string, sendToServer: boolean) => {
+      const persistLocalAndServer = async (
+        finalModel: string,
+        finalProvider: string,
+        finalText: string,
+        sendToServer: boolean
+      ) => {
+        if (voiceSettings.saveHistory === false) return;
         const finalMsgs = [
           ...withUser,
           {
             role: "assistant" as const,
             content: finalText,
             model: finalModel,
+            provider: finalProvider,
+            language: voiceSettings.preferredLanguage,
             tools: collectedTools.length ? [...collectedTools] : undefined,
             actions: collectedActions.length ? [...collectedActions] : undefined,
             latencyMs: latencyMs ?? Date.now() - startedAt,
@@ -617,6 +734,9 @@ export default function Home() {
             body: JSON.stringify({
               id: convoId,
               model: finalModel,
+              provider: finalProvider,
+              language: voiceSettings.preferredLanguage,
+              attachmentNames: userMsg.attachmentNames,
               userContent: content,
               assistantContent: finalText,
               tools: collectedTools,
@@ -628,18 +748,25 @@ export default function Home() {
         }
       };
 
-      const persistClientTurn = async (finalModel: string, finalText: string) => {
-        await persistLocalAndServer(finalModel, finalText, true);
+      const persistClientTurn = async (
+        finalModel: string,
+        finalProvider: string,
+        finalText: string
+      ) => {
+        await persistLocalAndServer(finalModel, finalProvider, finalText, true);
       };
 
       const runServerChat = async (serverModelId: string) => {
-        const res = await fetch("/api/chat", {
+        const res = await fetch("/api/ai/chat", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             id: convoId,
             model: serverModelId,
             content,
+            preferredLanguage: voiceSettings.preferredLanguage,
+            routingMode: voiceSettings.routingMode,
+            documents: activeDocs.map((d) => ({ name: d.name, text: d.text })),
             trimToIndex: opts?.trimToIndex,
             clientHistory: baseMsgs.slice(-16).map((m) => ({ role: m.role, content: m.content })),
             clientTraining: trainingItems.slice(0, 80),
@@ -673,6 +800,7 @@ export default function Home() {
             if (chunk.type === "meta") {
               setId(chunk.conversationId);
               usedModel = chunk.model;
+              usedProvider = chunk.provider || formatProviderAttribution(chunk.model).providerName;
             } else if (chunk.type === "status") {
               setStatusBanner(chunk.text);
             } else if (chunk.type === "tool") {
@@ -687,6 +815,8 @@ export default function Home() {
               syncAssistant();
             } else if (chunk.type === "done") {
               latencyMs = chunk.latencyMs;
+              usedModel = chunk.model;
+              usedProvider = chunk.provider || usedProvider;
               syncAssistant();
             } else if (chunk.type === "error") {
               setError(chunk.error);
@@ -694,6 +824,10 @@ export default function Home() {
           }
         }
       };
+
+      const docContextString = wrapUntrustedDocumentContext(
+        activeDocs.map((d) => ({ name: d.name, text: d.text }))
+      );
 
       try {
         const matchedToolCmd = matchVoiceCommand(content);
@@ -719,38 +853,60 @@ export default function Home() {
             directQaMatch.score >= 0.85
         );
 
-        if (
+        const isLocalOnly = voiceSettings.routingMode === "local-only";
+        const prefersSarvam =
+          sarvamEnabled &&
+          (model.startsWith("sarvam/") ||
+            (model === "free/auto" &&
+              voiceSettings.preferredLanguage !== "en-IN"));
+
+        if (isLocalOnly) {
+          const localEngine = models.find((m) => m.startsWith("ollama/")) ?? "vyom/core";
+          await runServerChat(localEngine);
+          if (assistantText || collectedTools.length) {
+            await persistLocalAndServer(usedModel, usedProvider, assistantText || "(Completed)", false);
+          }
+        } else if (
           hasDirectTrainedOverride ||
           isFastServerTool ||
+          prefersSarvam ||
+          model === "vyom/core" ||
           model === "jarvis/neural-core" ||
           models.includes(model)
         ) {
           await runServerChat(
-            models.includes(model) && model !== "free/auto" ? model : "jarvis/neural-core"
+            models.includes(model) && model !== "free/auto"
+              ? model
+              : prefersSarvam
+              ? models.find((m) => m.startsWith("sarvam/")) ?? "vyom/core"
+              : "vyom/core"
           );
           if (assistantText || collectedTools.length) {
-            await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
+            await persistLocalAndServer(usedModel, usedProvider, assistantText || "(Completed)", false);
           }
         } else if (model.startsWith("puter/")) {
           const targetName = model.slice("puter/".length);
           let authedPuter = isPuterSignedIn();
           if (!authedPuter && !opts?.fromVoice) {
-            setStatusBanner("Connecting Free All-AI Cloud...");
+            setStatusBanner("Connecting Open-Access Cloud...");
             authedPuter = await handleConnectPuter();
           }
           if (authedPuter) {
             setStatusBanner("");
             usedModel = model;
+            usedProvider = formatProviderAttribution(model).providerName;
             await runPuterAiTurn({
               modelName: targetName,
-              userName: user?.name || "Commander",
+              userName: user?.name || "Explorer",
               messages: withUser.slice(-20),
               responseStyle: settings?.responseStyle ?? "balanced",
+              preferredLanguage: voiceSettings.preferredLanguage,
               customInstructions: settings?.customInstructions ?? "",
               memories,
               tasks,
               notes,
               trainingItems,
+              documentContext: docContextString,
               signal: abortRef.current.signal,
               callbacks: {
                 onStatus: (t) => setStatusBanner(t),
@@ -771,103 +927,88 @@ export default function Home() {
             });
             latencyMs = Date.now() - startedAt;
             syncAssistant();
-            await persistClientTurn(model, assistantText || "(Completed)");
+            await persistClientTurn(model, usedProvider, assistantText || "(Completed)");
           } else {
-            await runServerChat("jarvis/neural-core");
+            await runServerChat("vyom/core");
             if (assistantText || collectedTools.length) {
-              await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
+              await persistLocalAndServer(usedModel, usedProvider, assistantText || "(Completed)", false);
             }
           }
         } else if (model === "free/pollinations") {
           const pol = await runPollinationsKeyless({
-            userName: user?.name || "Commander",
+            userName: user?.name || "Explorer",
             messages: withUser.slice(-6),
             responseStyle: settings?.responseStyle ?? "balanced",
+            preferredLanguage: voiceSettings.preferredLanguage,
             customInstructions: settings?.customInstructions ?? "",
             memories,
             tasks,
             notes,
             trainingItems,
+            documentContext: docContextString,
             signal: abortRef.current.signal,
           });
           if (pol.ok) {
             usedModel = "free/pollinations";
+            usedProvider = "Pollinations";
             assistantText = pol.text;
             latencyMs = Date.now() - startedAt;
             syncAssistant();
-            await persistClientTurn(usedModel, assistantText);
+            await persistClientTurn(usedModel, usedProvider, assistantText);
           } else {
-            await runServerChat("jarvis/neural-core");
+            await runServerChat("vyom/core");
             if (assistantText || collectedTools.length) {
-              await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
+              await persistLocalAndServer(usedModel, usedProvider, assistantText || "(Completed)", false);
             }
           }
-        } else {
-          // free/auto: Puter All-AI (if active) -> Pollinations Keyless -> JARVIS Knowledge Core
-          if (isPuterSignedIn()) {
-            const flagship =
-              allModelOptions.find((m) => m.id.startsWith("puter/"))?.id ?? "puter/gpt-4o-mini";
-            usedModel = flagship;
-            await runPuterAiTurn({
-              modelName: flagship.slice("puter/".length),
-              userName: user?.name || "Commander",
-              messages: withUser.slice(-20),
-              responseStyle: settings?.responseStyle ?? "balanced",
-              customInstructions: settings?.customInstructions ?? "",
-              memories,
-              tasks,
-              notes,
-              trainingItems,
-              signal: abortRef.current.signal,
-              callbacks: {
-                onStatus: (t) => setStatusBanner(t),
-                onTool: (t) => {
-                  collectedTools.push(t);
-                  syncAssistant();
-                },
-                onAction: (a) => {
-                  collectedActions.push(a);
-                  handleActionRef.current(a);
-                },
-                onDelta: (d) => {
-                  setStatusBanner("");
-                  assistantText += d;
-                  syncAssistant();
-                },
+        } else if (isPuterSignedIn()) {
+          const flagship =
+            allModelOptions.find((m) => m.id.startsWith("puter/"))?.id ?? "puter/gpt-4o-mini";
+          usedModel = flagship;
+          usedProvider = formatProviderAttribution(flagship).providerName;
+          await runPuterAiTurn({
+            modelName: flagship.slice("puter/".length),
+            userName: user?.name || "Explorer",
+            messages: withUser.slice(-20),
+            responseStyle: settings?.responseStyle ?? "balanced",
+            preferredLanguage: voiceSettings.preferredLanguage,
+            customInstructions: settings?.customInstructions ?? "",
+            memories,
+            tasks,
+            notes,
+            trainingItems,
+            documentContext: docContextString,
+            signal: abortRef.current.signal,
+            callbacks: {
+              onStatus: (t) => setStatusBanner(t),
+              onTool: (t) => {
+                collectedTools.push(t);
+                syncAssistant();
               },
-            });
-            latencyMs = Date.now() - startedAt;
-            syncAssistant();
-            await persistClientTurn(usedModel, assistantText || "(Completed)");
-          } else {
-            const pol = await runPollinationsKeyless({
-              userName: user?.name || "Commander",
-              messages: withUser.slice(-6),
-              responseStyle: settings?.responseStyle ?? "balanced",
-              customInstructions: settings?.customInstructions ?? "",
-              memories,
-              tasks,
-              notes,
-              trainingItems,
-              signal: abortRef.current.signal,
-            });
-            if (pol.ok) {
-              usedModel = "free/pollinations";
-              assistantText = pol.text;
-              latencyMs = Date.now() - startedAt;
-              syncAssistant();
-              await persistClientTurn(usedModel, assistantText);
-            } else {
-              await runServerChat("jarvis/neural-core");
-              if (assistantText || collectedTools.length) {
-                await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
-              }
-            }
+              onAction: (a) => {
+                collectedActions.push(a);
+                handleActionRef.current(a);
+              },
+              onDelta: (d) => {
+                setStatusBanner("");
+                assistantText += d;
+                syncAssistant();
+              },
+            },
+          });
+          latencyMs = Date.now() - startedAt;
+          syncAssistant();
+          await persistClientTurn(usedModel, usedProvider, assistantText || "(Completed)");
+        } else {
+          await runServerChat("free/auto");
+          if (assistantText || collectedTools.length) {
+            await persistLocalAndServer(usedModel, usedProvider, assistantText || "(Completed)", false);
           }
         }
 
-        if (assistantText && (opts?.fromVoice || voiceSettings.autoSpeak)) {
-          voice.speak(assistantText);
+        // Speak automatically ONLY when user turned autoSpeak ON (never fires by default)
+        if (assistantText && voiceSettings.autoSpeak) {
+          void voice.speak(assistantText, false);
         }
       } catch (e) {
         if ((e as Error).name !== "AbortError") {
@@ -881,6 +1022,7 @@ export default function Home() {
     },
     [
       allModelOptions,
+      attachedDocs,
       busy,
       handleConnectPuter,
       id,
@@ -890,17 +1032,21 @@ export default function Home() {
       models,
       msgs,
       notes,
+      sarvamEnabled,
       settings?.customInstructions,
       settings?.responseStyle,
       tasks,
       trainingItems,
+      useDocsInChat,
       user?._id,
       user?.name,
       voice,
       voiceSettings.autoSpeak,
+      voiceSettings.preferredLanguage,
+      voiceSettings.routingMode,
+      voiceSettings.saveHistory,
     ]
   );
-  sendPromptRef.current = sendPrompt;
 
   const handleCommandOrChat = useCallback(
     async (rawInput: string, fromVoice = false) => {
@@ -918,56 +1064,55 @@ export default function Home() {
         const assistantEntry: Msg = {
           role: "assistant",
           content: reply,
-          model: "jarvis/voice-router",
+          model: "vyom/voice-router",
+          provider: "VYOM Voice",
           tools: tool ? [tool] : undefined,
           createdAt: now,
         };
         const updatedMsgs = [...msgs, userEntry, assistantEntry];
         setMsgs(updatedMsgs);
-        if (user?._id) {
+        if (user?._id && voiceSettings.saveHistory !== false) {
           upsertLocalChat(user._id, {
             _id: convoId,
-            model: "jarvis/voice-router",
+            model: "vyom/voice-router",
             messages: updatedMsgs,
           });
         }
-        void fetch("/api/conversations", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            id: convoId,
-            model: "jarvis/voice-router",
-            userContent: rawText,
-            assistantContent: reply,
-            tools: tool ? [tool] : undefined,
-          }),
-        })
-          .then(() => loadAll())
-          .catch(() => {});
-
-        if (speakAlways || fromVoice || voiceSettings.autoSpeak) voice.speak(reply, speakAlways);
+        if (voiceSettings.saveHistory !== false) {
+          void fetch("/api/conversations", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              id: convoId,
+              model: "vyom/voice-router",
+              provider: "VYOM Voice",
+              userContent: rawText,
+              assistantContent: reply,
+              tools: tool ? [tool] : undefined,
+            }),
+          })
+            .then(() => loadAll())
+            .catch(() => {});
+        }
+        if (speakAlways || voiceSettings.autoSpeak) void voice.speak(reply, speakAlways);
       };
 
       if (wakeParsed.woken && wakeParsed.bareWakeOnly) {
         if (!fromVoice) setDraft("");
         voice.playTone("wake");
-        pushLocalTurn("Yes, I'm listening. How can I help you?", undefined, true);
+        pushLocalTurn("Yes, I'm listening. What are we exploring today?", undefined, false);
         return;
       }
 
       const cmd = matchVoiceCommand(text);
-
       if (cmd) {
         if (!fromVoice) setDraft("");
-
         switch (cmd.kind) {
           case "new_chat":
             await openConvo(null);
-            if (fromVoice || voiceSettings.autoSpeak) voice.speak("Started a fresh conversation.");
             return;
           case "open_settings":
             setSettingsOpen(true);
-            if (fromVoice || voiceSettings.autoSpeak) voice.speak("Opening settings.");
             return;
           case "close_settings":
             setSettingsOpen(false);
@@ -975,47 +1120,54 @@ export default function Home() {
           case "toggle_hud": {
             const next = cmd.mode ?? (hudMode === "immersive" ? "split" : "immersive");
             setHudMode(next);
-            if (fromVoice || voiceSettings.autoSpeak) voice.speak(`Switched to ${next} mode.`);
             return;
           }
           case "open_drawer":
             if (cmd.tab) setDrawerTab(cmd.tab);
             setDrawerOpen(true);
-            if (fromVoice || voiceSettings.autoSpeak) voice.speak("Command center opened.");
             return;
           case "mute":
             voice.stopSpeaking();
             await saveSettingsPatch({ voice: { autoSpeak: false } });
-            setStatusBanner("Voice output muted.");
+            setStatusBanner("Speech output muted.");
             return;
           case "unmute":
             await saveSettingsPatch({ voice: { autoSpeak: true } });
-            voice.speak("Voice output enabled.", true);
+            void voice.speak("Voice output enabled.", true);
             return;
           case "sleep":
-            voice.stopSpeaking();
             voice.stopRecognition();
-            await saveSettingsPatch({ voice: { wakeWordEnabled: false, continuousMode: false } });
-            setStatusBanner("Voice standby engaged.");
+            setStatusBanner("Microphone paused.");
             return;
           case "repeat_last": {
-            const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
-            if (lastAssistant) voice.speak(lastAssistant.content, true);
-            else voice.speak("There is no response to repeat yet.", true);
+            const lastBot = [...msgs].reverse().find((m) => m.role === "assistant");
+            if (lastBot) void voice.speak(lastBot.content, true);
             return;
           }
           case "copy_last": {
-            const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
-            if (lastAssistant) {
-              await navigator.clipboard.writeText(lastAssistant.content).catch(() => {});
-              setStatusBanner("Copied last response to clipboard.");
-              if (fromVoice || voiceSettings.autoSpeak) voice.speak("Copied to clipboard.");
+            const lastBot = [...msgs].reverse().find((m) => m.role === "assistant");
+            if (lastBot) {
+              await navigator.clipboard.writeText(lastBot.content).catch(() => {});
+              setStatusBanner("Copied last reply.");
+            }
+            return;
+          }
+          case "switch_model": {
+            const q = cmd.query.toLowerCase();
+            const match = allModelOptions.find(
+              (m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q)
+            );
+            if (match) {
+              setModel(match.id);
+              pushLocalTurn(`Switched Intelligence Engine to **${match.label}**.`);
+            } else {
+              pushLocalTurn(`Could not find an engine matching "${cmd.query}".`);
             }
             return;
           }
           case "cancel_timer":
             setTimers([]);
-            pushLocalTurn("All active timers have been cleared.");
+            pushLocalTurn("All active timers cleared.");
             return;
           case "set_timer": {
             const parsed = parseTimerDuration(cmd.rawDuration);
@@ -1023,57 +1175,35 @@ export default function Home() {
               addTimer(parsed.seconds, parsed.label);
               setDrawerTab("timers");
               setDrawerOpen(true);
-              const nice = formatDuration(parsed.seconds);
-              pushLocalTurn(`Timer armed for **${nice}** (${parsed.label}).`, {
-                id: `${Date.now()}`,
-                name: "set_timer",
-                status: "done",
-                summary: `Timer set: ${nice} (${parsed.label})`,
-                data: { kind: "timer" },
-              });
+              voice.playTone("confirm");
+              pushLocalTurn(`Timer started for **${formatDuration(parsed.seconds)}** (${parsed.label}).`);
               return;
             }
             break;
           }
-          case "switch_model": {
-            const q = cmd.query.toLowerCase();
-            const found = allModelOptions.find(
-              (m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q)
-            );
-            if (found) {
-              setModel(found.id);
-              pushLocalTurn(`Switched active model to **${found.label}**.`);
-            } else {
-              pushLocalTurn(`No free model matched **"${cmd.query}"**.`);
-            }
-            return;
-          }
-          case "open_site": {
+          case "open_site":
             window.open(cmd.url, "_blank", "noopener,noreferrer");
-            pushLocalTurn(`Launching **${cmd.label}**.`, {
-              id: `${Date.now()}`,
+            pushLocalTurn(`Opened **${cmd.label}**.`, {
+              id: `open-${Date.now()}`,
               name: "open_url",
               status: "done",
               summary: `Launch ${cmd.label}`,
               data: { kind: "link", url: cmd.url, label: cmd.label },
             });
             return;
-          }
           case "search_web": {
             const urlMap = {
               google: `https://www.google.com/search?q=${encodeURIComponent(cmd.query)}`,
               youtube: `https://www.youtube.com/results?search_query=${encodeURIComponent(cmd.query)}`,
               github: `https://github.com/search?q=${encodeURIComponent(cmd.query)}`,
             };
-            const url = urlMap[cmd.engine];
-            const label = `${cmd.engine} search: ${cmd.query}`;
-            window.open(url, "_blank", "noopener,noreferrer");
-            pushLocalTurn(`Opened **${label}**.`, {
-              id: `${Date.now()}`,
+            window.open(urlMap[cmd.engine], "_blank", "noopener,noreferrer");
+            pushLocalTurn(`Opened ${cmd.engine} search for **"${cmd.query}"**.`, {
+              id: `search-${Date.now()}`,
               name: "open_url",
               status: "done",
-              summary: label,
-              data: { kind: "link", url, label },
+              summary: `${cmd.engine} search: ${cmd.query}`,
+              data: { kind: "link", url: urlMap[cmd.engine], label: `${cmd.engine}: ${cmd.query}` },
             });
             return;
           }
@@ -1082,7 +1212,7 @@ export default function Home() {
         }
       }
 
-      await sendPromptRef.current(text, { fromVoice });
+      await sendPrompt(text, { fromVoice });
     },
     [
       addTimer,
@@ -1093,12 +1223,13 @@ export default function Home() {
       msgs,
       openConvo,
       saveSettingsPatch,
+      sendPrompt,
       user?._id,
       voice,
       voiceSettings.autoSpeak,
+      voiceSettings.saveHistory,
     ]
   );
-  const handleCommandOrChatRef = useRef(handleCommandOrChat);
   handleCommandOrChatRef.current = handleCommandOrChat;
 
   useEffect(() => {
@@ -1118,6 +1249,33 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [voice]);
 
+  const handleFeedback = useCallback(
+    async (idx: number, fb: "up" | "down") => {
+      const cur = msgs[idx]?.feedback;
+      const next = cur === fb ? null : fb;
+      setMsgs((prev) => prev.map((m, i) => (i === idx ? { ...m, feedback: next } : m)));
+      if (id) {
+        await fetch("/api/conversations", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id, messageIdx: idx, feedback: next }),
+        }).catch(() => {});
+      }
+    },
+    [id, msgs]
+  );
+
+  const handleDeleteAllSpaces = useCallback(async () => {
+    await fetch("/api/conversations?all=true", { method: "DELETE" }).catch(() => {});
+    if (user?._id) {
+      for (const c of loadLocalChats(user._id)) deleteLocalChat(user._id, c._id);
+    }
+    setItems([]);
+    setMsgs([]);
+    setId(null);
+    await loadAll();
+  }, [loadAll, user?._id]);
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return items;
@@ -1125,22 +1283,37 @@ export default function Home() {
   }, [items, searchQuery]);
 
   const coreState: CoreState = useMemo(() => {
+    if (error || voice.voiceError) return "error";
     if (voice.isSpeaking) return "speaking";
-    if (busy) return "thinking";
-    if (voice.voiceMode === "listening") return "listening";
+    if (busy || voice.processingAudio) return "thinking";
+    if (voice.voiceMode === "listening" || voice.recordingSarvam) return "listening";
     if (voice.voiceMode === "wake") return "wake";
-    return "standby";
-  }, [busy, voice.isSpeaking, voice.voiceMode]);
+    return "idle";
+  }, [
+    busy,
+    error,
+    voice.isSpeaking,
+    voice.processingAudio,
+    voice.recordingSarvam,
+    voice.voiceError,
+    voice.voiceMode,
+  ]);
 
   const stateLabel =
-    coreState === "speaking"
-      ? "Speaking"
+    coreState === "error"
+      ? "Attention"
+      : coreState === "speaking"
+      ? voice.playbackState === "paused"
+        ? "Paused"
+        : "Speaking"
       : coreState === "thinking"
       ? statusBanner || "Thinking"
+      : voice.recordingSarvam
+      ? `Recording ${voice.recordingSeconds}s / ${maxAudioSeconds}s · Sending to STT`
       : coreState === "listening"
-      ? "Listening"
+      ? "Listening (Local Mic)"
       : coreState === "wake"
-      ? 'Wake ready · "Hey Jarvis"'
+      ? 'Wake Ready · "Hey Vyom"'
       : "Online";
 
   const lastAssistantMsg = useMemo(
@@ -1153,8 +1326,7 @@ export default function Home() {
   if (authed === undefined) {
     return (
       <main className="loading-screen">
-        <JarvisCore3D state="thinking" size="md" interactive={false} />
-        <p>Initializing JARVIS...</p>
+        <VyomLogo size={42} variant="silver" withWordmark withTagline />
       </main>
     );
   }
@@ -1163,17 +1335,26 @@ export default function Home() {
     return <AuthGate onSuccess={loadAll} />;
   }
 
+  if (showOverview) {
+    return (
+      <LandingView
+        isAuthenticated
+        onEnterWorkspace={() => setShowOverview(false)}
+        onOpenAuth={() => setShowOverview(false)}
+      />
+    );
+  }
+
   return (
-    <div className="min-shell">
-      <div className="ambient-aura aura-a" aria-hidden="true" />
-      <div className="ambient-aura aura-b" aria-hidden="true" />
+    <div ref={shellRef} className="min-shell">
+      <div className="obsidian-radial-bg" aria-hidden="true" />
 
       {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
 
-      {/* Collapsible Minimal History Drawer */}
-      <aside className={`sidebar-drawer ${sidebarOpen ? "open" : ""}`} aria-label="History">
+      {/* Collapsible Obsidian Spaces Sidebar */}
+      <aside className={`sidebar-drawer ${sidebarOpen ? "open" : ""}`} aria-label="Spaces and Controls">
         <div className="brand-row">
-          <span className="hero-brand">J A R V I S</span>
+          <VyomLogo size={24} variant="silver" withWordmark />
           <button
             type="button"
             className="icon-btn"
@@ -1184,21 +1365,45 @@ export default function Home() {
           </button>
         </div>
 
-        <button type="button" className="pill-solid new-chat-pill" onClick={() => openConvo(null)}>
-          <Plus size={15} /> New Chat
+        <button type="button" className="btn-pearl new-chat-pill" onClick={() => void openConvo(null)}>
+          <Plus size={15} /> New Space
         </button>
+
+        {/* Product Mode Switcher */}
+        <div className="sidebar-mode-row" role="tablist" aria-label="VYOM Mode">
+          <button
+            type="button"
+            className={workspaceMode === "chat" ? "on" : ""}
+            onClick={() => {
+              setWorkspaceMode("chat");
+              setSidebarOpen(false);
+            }}
+          >
+            <MessageSquare size={13} /> VYOM Chat
+          </button>
+          <button
+            type="button"
+            className={workspaceMode === "translate" ? "on" : ""}
+            onClick={() => {
+              setWorkspaceMode("translate");
+              setSidebarOpen(false);
+            }}
+          >
+            <Languages size={13} /> Translate
+          </button>
+        </div>
 
         <div className="search-box">
           <Search size={14} />
           <input
-            placeholder="Search history..."
+            placeholder="Search Spaces..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            aria-label="Search conversations"
+            aria-label="Search Spaces"
           />
         </div>
 
-        <nav className="convo-nav" aria-label="Conversation history">
+        <nav className="convo-nav" aria-label="Recent Spaces">
           {filteredItems.map((c) => (
             <div key={c._id} className={`convo-row ${c._id === id ? "on" : ""}`}>
               {editingTitleId === c._id ? (
@@ -1231,17 +1436,17 @@ export default function Home() {
                   <button
                     type="button"
                     className="convo-title"
-                    onClick={() => openConvo(c._id)}
+                    onClick={() => void openConvo(c._id)}
                     title={c.title}
                   >
-                    {c.pinned && <Pin size={11} className="violet" />}
+                    {c.pinned && <Pin size={11} className="chrome-accent" />}
                     <span>{c.title}</span>
                   </button>
                   <div className="convo-actions">
                     <button
                       type="button"
                       className="icon-btn"
-                      aria-label="Pin conversation"
+                      aria-label="Pin Space"
                       onClick={async () => {
                         if (user?._id) patchLocalChat(user._id, c._id, { pinned: !c.pinned });
                         await fetch("/api/conversations", {
@@ -1252,12 +1457,12 @@ export default function Home() {
                         await loadAll();
                       }}
                     >
-                      <Pin size={12} className={c.pinned ? "violet" : ""} />
+                      <Pin size={12} className={c.pinned ? "chrome-accent" : ""} />
                     </button>
                     <button
                       type="button"
                       className="icon-btn"
-                      aria-label="Rename conversation"
+                      aria-label="Rename Space"
                       onClick={() => {
                         setEditingTitleId(c._id);
                         setEditingTitleVal(c.title);
@@ -1268,12 +1473,11 @@ export default function Home() {
                     <button
                       type="button"
                       className="icon-btn"
-                      aria-label={`Delete ${c.title}`}
+                      aria-label="Delete Space"
                       onClick={async () => {
-                        if (busy) return;
                         if (user?._id) deleteLocalChat(user._id, c._id);
                         await fetch(`/api/conversations?id=${c._id}`, { method: "DELETE" });
-                        if (c._id === id) await openConvo(null);
+                        if (id === c._id) void openConvo(null);
                         await loadAll();
                       }}
                     >
@@ -1284,39 +1488,17 @@ export default function Home() {
               )}
             </div>
           ))}
-          {filteredItems.length === 0 && (
-            <p className="empty-mini" style={{ padding: "12px 6px" }}>
-              No conversations yet.
-            </p>
-          )}
         </nav>
 
         <div className="sidebar-controls">
-          <div className="sidebar-ctrl-row">
-            <span className="sidebar-ctrl-label">AI Engine</span>
-            <select
-              aria-label="AI Model"
-              className="sidebar-model-select"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-            >
-              {allModelOptions.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {!puterSignedIn && (
             <button
               type="button"
               className="sidebar-unlock-btn"
               onClick={() => void handleConnectPuter()}
-              title="Activate Free GPT, Claude, Gemini, DeepSeek & Grok models (0 API keys)"
             >
               <Sparkles size={13} />
-              <span>Unlock Free All-AI Cloud</span>
+              <span>Connect Open-Access Cloud</span>
             </button>
           )}
 
@@ -1325,12 +1507,13 @@ export default function Home() {
               type="button"
               className={`sidebar-ctrl-btn ${hudMode === "immersive" ? "on" : ""}`}
               onClick={() => {
+                setWorkspaceMode("chat");
                 setHudMode((m) => (m === "immersive" ? "split" : "immersive"));
                 setSidebarOpen(false);
               }}
             >
               <Box size={14} />
-              <span>{hudMode === "immersive" ? "Chat View" : "3D Stage"}</span>
+              <span>{hudMode === "immersive" ? "Split View" : "Orb Stage"}</span>
             </button>
 
             <button
@@ -1342,24 +1525,12 @@ export default function Home() {
               }}
             >
               <Radio size={14} />
-              <span>{voiceSettings.wakeWordEnabled ? "Wake On" : "Wake"}</span>
+              <span>{voiceSettings.wakeWordEnabled ? "Wake On" : "Hey Vyom"}</span>
             </button>
 
             <button
               type="button"
-              className={`sidebar-ctrl-btn ${voiceSettings.autoSpeak ? "on" : ""}`}
-              onClick={() => {
-                if (voice.isSpeaking) voice.stopSpeaking();
-                void saveSettingsPatch({ voice: { autoSpeak: !voiceSettings.autoSpeak } });
-              }}
-            >
-              {voiceSettings.autoSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
-              <span>{voiceSettings.autoSpeak ? "Voice On" : "Muted"}</span>
-            </button>
-
-            <button
-              type="button"
-              className="sidebar-ctrl-btn accent"
+              className="sidebar-ctrl-btn"
               onClick={() => {
                 setTrainingDraft(null);
                 setTrainingOpen(true);
@@ -1379,7 +1550,19 @@ export default function Home() {
               }}
             >
               <LayoutGrid size={14} />
-              <span>Workspace{activeTimersCount > 0 ? ` (${activeTimersCount})` : ""}</span>
+              <span>Utilities{activeTimersCount > 0 ? ` (${activeTimersCount})` : ""}</span>
+            </button>
+
+            <button
+              type="button"
+              className="sidebar-ctrl-btn"
+              onClick={() => {
+                setShowOverview(true);
+                setSidebarOpen(false);
+              }}
+            >
+              <Globe size={14} />
+              <span>Overview</span>
             </button>
 
             <button
@@ -1402,7 +1585,7 @@ export default function Home() {
               onClick={() => setSidebarOpen(false)}
             >
               <Download size={13} />
-              <span>Export Chat (.md)</span>
+              <span>Export Space (.md)</span>
             </a>
           )}
         </div>
@@ -1410,28 +1593,29 @@ export default function Home() {
         <div className="sidebar-footer">
           <div className="usage-meter">
             <div className="usage-row">
+              <span>{dbInfo.engine === "mongodb" ? "MongoDB" : dbInfo.engine === "upstash-redis" ? "Upstash Cloud" : "Local Vault"}</span>
               <span>
-                {dbInfo.engine === "mongodb"
-                  ? "MongoDB"
-                  : dbInfo.engine === "upstash-redis"
-                  ? "Upstash Cloud"
-                  : "Local Vault"}
-              </span>
-              <span>
-                {usage.used} / {usage.limit} today
+                {settings?.budget?.userDailyRequests ?? usage.used} / {settings?.budget?.dailyLimit ?? usage.limit} today
               </span>
             </div>
             <div className="usage-track">
               <div
                 className="usage-fill"
-                style={{ width: `${Math.min(100, (usage.used / Math.max(1, usage.limit)) * 100)}%` }}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    ((settings?.budget?.userDailyRequests ?? usage.used) /
+                      Math.max(1, settings?.budget?.dailyLimit ?? usage.limit)) *
+                      100
+                  )}%`,
+                }}
               />
             </div>
           </div>
 
           <div className="user-card">
             <div className="user-meta">
-              <strong>{user?.name || "Commander"}</strong>
+              <strong>{user?.name || "Explorer"}</strong>
               <small>{user?.email}</small>
             </div>
             <button
@@ -1450,16 +1634,16 @@ export default function Home() {
         </div>
       </aside>
 
-      {/* Main Minimal Canvas */}
+      {/* Main Obsidian Workspace */}
       <main className="main-canvas">
-        <header className="min-topbar">
+        <header className="min-topbar gsap-ws-enter">
           <div className="top-left">
             <button
               type="button"
               className="icon-btn"
               onClick={() => setSidebarOpen(true)}
-              title="Menu & Controls (Ctrl+B)"
-              aria-label="Open menu and history"
+              title="Spaces & Controls (Ctrl+B)"
+              aria-label="Open Spaces sidebar"
             >
               <PanelLeft size={17} />
             </button>
@@ -1467,265 +1651,506 @@ export default function Home() {
             <button
               type="button"
               className="icon-btn"
-              onClick={() => openConvo(null)}
-              title="New Chat"
-              aria-label="New Chat"
+              onClick={() => void openConvo(null)}
+              title="New Space"
+              aria-label="New Space"
             >
               <Plus size={17} />
             </button>
 
-            <span className="topbar-brand">J A R V I S</span>
+            <VyomLogo size={20} variant="silver" withWordmark />
+
+            <span className="mode-pill">
+              {workspaceMode === "translate"
+                ? "VYOM Translate"
+                : hudMode === "immersive"
+                ? "VYOM Voice"
+                : attachedDocs.length > 0 && useDocsInChat
+                ? "VYOM Intelligence"
+                : "VYOM Chat"}
+            </span>
           </div>
         </header>
 
         <div className="workspace-body">
-          {/* Smart Adaptive Stage */}
           <div className="center-column">
-            {hudMode === "immersive" || isHeroEmpty ? (
-              <section className="hero-core-stage">
-                <div className="hero-watermark-sm" aria-hidden="true">
-                  JARVIS
+            {workspaceMode === "translate" ? (
+              <div className="chat-stream-scroll">
+                <div className="editorial-feed">
+                  <TranslatePanel
+                    sarvamEnabled={sarvamEnabled}
+                    onSpeak={(txt, langCode) => {
+                      if (langCode && settings) {
+                        void saveSettingsPatch({ voice: { preferredLanguage: langCode } });
+                      }
+                      void voice.speak(txt, true);
+                    }}
+                  />
                 </div>
-                <JarvisCore3D
-                  state={coreState}
-                  audioLevel={voice.audioLevel}
-                  size="lg"
-                  onPulseClick={voice.toggleMic}
-                />
-
-                <div className="core-status-row">
-                  <span className={`dot-state state-${coreState}`} />
-                  <span>{stateLabel}</span>
-                </div>
-
-                {(voice.voiceMode === "listening" || voice.isSpeaking) && (
-                  <div className="spectrum-bars minimal" aria-hidden="true">
-                    {voice.spectrum.map((v, idx) => (
-                      <span
-                        key={idx}
-                        style={{
-                          height: `${Math.round(5 + v * 22)}px`,
-                          opacity: 0.35 + v * 0.65,
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {voice.interimTranscript && (
-                  <p className="live-caption">&ldquo;{voice.interimTranscript}&rdquo;</p>
-                )}
-
-                {hudMode === "immersive" && lastAssistantMsg && (
-                  <div className="immersive-glass-reply">
-                    <MarkdownView content={lastAssistantMsg.content} />
-                  </div>
-                )}
-
-                {hudMode === "immersive" && (
-                  <div className="immersive-controls">
-                    <button
-                      type="button"
-                      className={`pill-solid ${voice.voiceMode === "listening" ? "listening-pill" : ""}`}
-                      onClick={voice.toggleMic}
-                    >
-                      {voice.voiceMode === "listening" ? <MicOff size={15} /> : <Mic size={15} />}
-                      <span>{voice.voiceMode === "listening" ? "Stop Listening" : "Speak Command"}</span>
-                    </button>
-                    {voice.isSpeaking && (
-                      <button type="button" className="pill-ghost" onClick={voice.stopSpeaking}>
-                        <Square size={13} /> Stop Voice
-                      </button>
-                    )}
-                  </div>
-                )}
-              </section>
+              </div>
             ) : (
               <>
-                {/* Compact Ambient 3D Presence Bar during Active Chat */}
-                {hudMode !== "compact" && (
-                  <div className="ambient-presence">
-                    <JarvisCore3D
+                {(isHeroEmpty || hudMode === "immersive") && (
+                  <section
+                    className={`hero-core-stage gsap-ws-enter ${
+                      hudMode === "immersive" ? "immersive-full" : ""
+                    }`}
+                  >
+                    <VyomOrb3D
                       state={coreState}
                       audioLevel={voice.audioLevel}
-                      size="sm"
+                      size="lg"
+                      lowPower={Boolean(voiceSettings.reducedMotion)}
                       onPulseClick={voice.toggleMic}
                     />
-                    <span className="presence-label">{stateLabel}</span>
-                    {voice.isSpeaking && (
-                      <button type="button" className="presence-stop" onClick={voice.stopSpeaking}>
-                        Stop
-                      </button>
+
+                    <div className="core-status-row">
+                      <span className={`dot-state state-${coreState}`} />
+                      <span>{stateLabel}</span>
+                    </div>
+
+                    {(voice.voiceMode === "listening" || voice.recordingSarvam || voice.isSpeaking) && (
+                      <div className="spectrum-bars minimal" aria-hidden="true">
+                        {voice.spectrum.map((v, idx) => (
+                          <span
+                            key={idx}
+                            style={{
+                              height: `${Math.round(4 + v * 20)}px`,
+                              opacity: 0.32 + v * 0.68,
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {voice.interimTranscript && (
+                      <p className="live-caption">&ldquo;{voice.interimTranscript}&rdquo;</p>
+                    )}
+
+                    {isHeroEmpty && (
+                      <div className="welcome-editorial">
+                        <h1>What are we exploring today?</h1>
+                        <p>Ask, create, learn or simply talk.</p>
+                        <div className="minimal-prompts">
+                          {SUGGESTED_PROMPTS.map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              onClick={() => void handleCommandOrChat(q, false)}
+                            >
+                              {q}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {hudMode === "immersive" && lastAssistantMsg && (
+                      <div className="immersive-glass-reply">
+                        <MarkdownView content={lastAssistantMsg.content} />
+                      </div>
+                    )}
+
+                    {hudMode === "immersive" && (
+                      <div className="immersive-controls">
+                        <button
+                          type="button"
+                          className={`btn-pearl ${voice.voiceMode === "listening" ? "active-rec" : ""}`}
+                          onClick={voice.toggleMic}
+                        >
+                          {voice.voiceMode === "listening" ? <MicOff size={15} /> : <Mic size={15} />}
+                          <span>{voice.voiceMode === "listening" ? "Stop Mic" : "Push to Talk"}</span>
+                        </button>
+                        {voice.isSpeaking && (
+                          <button type="button" className="btn-obsidian-outline" onClick={voice.stopSpeaking}>
+                            <Square size={13} /> Stop Audio
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {hudMode !== "immersive" && msgs.length > 0 && (
+                  <>
+                    {hudMode === "split" && (
+                      <div className="compact-core-header">
+                        <VyomOrb3D
+                          state={coreState}
+                          audioLevel={voice.audioLevel}
+                          size="sm"
+                          lowPower={Boolean(voiceSettings.reducedMotion)}
+                          onPulseClick={voice.toggleMic}
+                        />
+                        <span className="core-mini-label">{stateLabel}</span>
+                      </div>
+                    )}
+
+                    <div ref={logRef} className="chat-stream-scroll">
+                      <div className="editorial-feed" aria-live="polite">
+                        {msgs.map((m, idx) => (
+                          <article key={m.id || idx} className={`ed-msg ed-${m.role}`}>
+                            {m.role === "user" ? (
+                              <div className="ed-user-wrap">
+                                {m.attachmentNames && m.attachmentNames.length > 0 && (
+                                  <div className="msg-att-row">
+                                    {m.attachmentNames.map((n) => (
+                                      <span key={n} className="att-chip">
+                                        <FileText size={11} /> {n}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                <div className="ed-user-pill">{m.content}</div>
+                              </div>
+                            ) : (
+                              <div className="ed-assistant-wrap">
+                                {m.tools?.map((t) => (
+                                  <ToolResultCard key={t.id} tool={t} />
+                                ))}
+                                <div className="ed-assistant-body">
+                                  <MarkdownView content={m.content || (busy ? "…" : "")} />
+                                </div>
+                                <div className="ed-meta-bar">
+                                  <span className="provider-tag">
+                                    {m.provider || formatProviderAttribution(m.model || "vyom/core").providerName}
+                                    {m.model ? ` · ${formatProviderAttribution(m.model).modelLabel}` : ""}
+                                    {m.latencyMs !== undefined ? ` · ${(m.latencyMs / 1000).toFixed(1)}s` : ""}
+                                  </span>
+                                  <div className="ed-actions">
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      title="Copy response"
+                                      aria-label="Copy response"
+                                      onClick={async () => {
+                                        await navigator.clipboard.writeText(m.content).catch(() => {});
+                                        setCopiedIdx(idx);
+                                        setTimeout(() => setCopiedIdx(null), 1500);
+                                      }}
+                                    >
+                                      {copiedIdx === idx ? <Check size={13} /> : <Copy size={13} />}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      title="Read aloud"
+                                      aria-label="Read aloud"
+                                      onClick={() => void voice.speak(m.content, true)}
+                                    >
+                                      <Volume2 size={13} />
+                                    </button>
+
+                                    {voice.isSpeaking && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        title="Pause speech"
+                                        aria-label="Pause speech"
+                                        onClick={voice.pauseSpeaking}
+                                      >
+                                        <Pause size={13} />
+                                      </button>
+                                    )}
+                                    {voice.playbackState === "paused" && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        title="Resume speech"
+                                        aria-label="Resume speech"
+                                        onClick={voice.resumeSpeaking}
+                                      >
+                                        <Play size={13} />
+                                      </button>
+                                    )}
+                                    {voice.playbackState !== "idle" && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        title="Stop speech"
+                                        aria-label="Stop speech"
+                                        onClick={voice.stopSpeaking}
+                                      >
+                                        <VolumeX size={13} />
+                                      </button>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      className={`icon-btn ${m.feedback === "up" ? "chrome-accent" : ""}`}
+                                      title="Helpful response"
+                                      aria-label="Helpful response"
+                                      onClick={() => void handleFeedback(idx, "up")}
+                                    >
+                                      <ThumbsUp size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={`icon-btn ${m.feedback === "down" ? "chrome-accent" : ""}`}
+                                      title="Needs improvement"
+                                      aria-label="Needs improvement"
+                                      onClick={() => void handleFeedback(idx, "down")}
+                                    >
+                                      <ThumbsDown size={13} />
+                                    </button>
+
+                                    {idx > 0 && msgs[idx - 1]?.role === "user" && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        title="Train VYOM on this reply"
+                                        aria-label="Train VYOM on this reply"
+                                        onClick={() => {
+                                          setTrainingDraft({
+                                            prompt: msgs[idx - 1].content,
+                                            response: m.content,
+                                          });
+                                          setTrainingOpen(true);
+                                        }}
+                                      >
+                                        <Sparkles size={13} />
+                                      </button>
+                                    )}
+
+                                    {!busy && idx > 0 && msgs[idx - 1]?.role === "user" && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        title="Regenerate response"
+                                        aria-label="Regenerate response"
+                                        onClick={() =>
+                                          void sendPrompt(msgs[idx - 1].content, { trimToIndex: idx - 1 })
+                                        }
+                                      >
+                                        <RefreshCw size={13} />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </article>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {(error || voice.voiceError || (statusBanner && !isHeroEmpty)) && (
+                  <div className="min-status">
+                    {error || voice.voiceError ? (
+                      <span className="status-err" role="alert">
+                        {error || voice.voiceError}
+                      </span>
+                    ) : (
+                      <span className="status-info">{statusBanner}</span>
                     )}
                   </div>
                 )}
 
-                <div className="chat-scroll" ref={logRef}>
-                  <div className="chat-editorial">
-                    {msgs.map((m, idx) => (
-                      <article key={m.id || idx} className={`ed-msg ed-${m.role}`}>
-                        {m.role === "user" ? (
-                          <div className="ed-user-pill">{m.content}</div>
-                        ) : (
-                          <div className="ed-assistant-wrap">
-                            {m.tools && m.tools.length > 0 && (
-                              <div className="tool-cards-wrap">
-                                {m.tools.map((t) => (
-                                  <ToolResultCard key={t.id} tool={t} />
-                                ))}
-                              </div>
-                            )}
+                {/* Obsidian Composer */}
+                <div className="floating-composer-wrap gsap-ws-enter">
+                  {attachedDocs.length > 0 && (
+                    <div className="composer-docs-bar">
+                      <label className="doc-toggle">
+                        <input
+                          type="checkbox"
+                          checked={useDocsInChat}
+                          onChange={(e) => setUseDocsInChat(e.target.checked)}
+                        />
+                        <span>Use Attached Docs</span>
+                      </label>
+                      {attachedDocs.map((doc) => (
+                        <span key={doc.id} className="att-chip">
+                          <FileText size={12} />
+                          <span>
+                            {doc.name} ({doc.extractor === "local-pdf" ? "PDF" : "Text"})
+                          </span>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Remove ${doc.name}`}
+                            onClick={() =>
+                              setAttachedDocs((prev) => prev.filter((d) => d.id !== doc.id))
+                            }
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
-                            <MarkdownView
-                              content={m.content || (busy && idx === msgs.length - 1 ? "..." : "")}
-                            />
+                  {voice.recordingSarvam && (
+                    <div className="recording-banner">
+                      <span className="dot-state state-listening" />
+                      <span>
+                        Recording audio ({voice.recordingSeconds}s / {maxAudioSeconds}s) — Audio will be sent to STT when stopped
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-obsidian-ghost small-btn"
+                        onClick={voice.cancelSarvamRecord}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
 
-                            <div className="ed-meta-bar">
-                              <div className="ed-actions">
-                                <button
-                                  type="button"
-                                  className="icon-btn"
-                                  title="Copy"
-                                  aria-label="Copy message"
-                                  onClick={async () => {
-                                    await navigator.clipboard.writeText(m.content).catch(() => {});
-                                    setCopiedIdx(idx);
-                                    setTimeout(() => setCopiedIdx(null), 1500);
-                                  }}
-                                >
-                                  {copiedIdx === idx ? <Check size={13} /> : <Copy size={13} />}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="icon-btn"
-                                  title="Read aloud"
-                                  aria-label="Read message aloud"
-                                  onClick={() => voice.speak(m.content, true)}
-                                >
-                                  <Volume2 size={13} />
-                                </button>
-                                {idx > 0 && msgs[idx - 1]?.role === "user" && (
-                                  <button
-                                    type="button"
-                                    className="icon-btn"
-                                    title="Train AI on this reply"
-                                    aria-label="Train AI on this reply"
-                                    onClick={() => {
-                                      setTrainingDraft({
-                                        prompt: msgs[idx - 1].content,
-                                        response: m.content,
-                                      });
-                                      setTrainingOpen(true);
-                                    }}
-                                  >
-                                    <Sparkles size={13} />
-                                  </button>
-                                )}
-                                {!busy && idx > 0 && msgs[idx - 1]?.role === "user" && (
-                                  <button
-                                    type="button"
-                                    className="icon-btn"
-                                    title="Regenerate response"
-                                    aria-label="Regenerate response"
-                                    onClick={() =>
-                                      void sendPrompt(msgs[idx - 1].content, { trimToIndex: idx - 1 })
-                                    }
-                                  >
-                                    <RefreshCw size={13} />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </article>
-                    ))}
+                  <div className="pill-composer-shell">
+                    <div className="pill-composer">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        hidden
+                        accept=".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.ts,.tsx,.js,.jsx,.py,.html,.css,.sql,.yaml,.yml"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          void handleAttachFile(f);
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        className="composer-icon"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={uploadingDoc}
+                        title="Attach PDF, Markdown, CSV, or text document (local extraction)"
+                        aria-label="Attach document"
+                      >
+                        <Paperclip size={16} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`composer-mic ${
+                          voice.voiceMode === "listening"
+                            ? "listening"
+                            : voice.voiceMode === "wake"
+                            ? "wake"
+                            : ""
+                        }`}
+                        onClick={voice.toggleMic}
+                        title="Browser Voice Command (Ctrl+Space)"
+                        aria-label="Toggle voice input"
+                      >
+                        {voice.voiceMode === "listening" ? <MicOff size={16} /> : <Mic size={16} />}
+                      </button>
+
+                      {voice.micSupported && (
+                        <button
+                          type="button"
+                          className={`composer-mic ${voice.recordingSarvam ? "listening" : ""}`}
+                          onClick={() => void voice.toggleSarvamRecord(sttMode)}
+                          disabled={voice.processingAudio}
+                          title={
+                            sarvamEnabled
+                              ? "Record speech for Sarvam Saaras STT"
+                              : "Record speech for configured server STT"
+                          }
+                          aria-label="Record speech clip"
+                        >
+                          <AudioLines size={16} />
+                        </button>
+                      )}
+
+                      <textarea
+                        ref={textareaRef}
+                        aria-label="Message VYOM"
+                        placeholder="Ask anything, attach a document, or speak in English, Gujarati, or Hindi..."
+                        rows={1}
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void handleCommandOrChat(draft, false);
+                          }
+                        }}
+                      />
+
+                      {busy ? (
+                        <button
+                          type="button"
+                          className="composer-send stop"
+                          onClick={() => abortRef.current?.abort()}
+                          aria-label="Stop generation"
+                        >
+                          <Square size={14} />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="composer-send"
+                          disabled={!draft.trim()}
+                          onClick={() => void handleCommandOrChat(draft, false)}
+                          aria-label="Send message"
+                        >
+                          <ArrowUp size={16} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="composer-subbar">
+                      <div className="composer-sub-group">
+                        <select
+                          aria-label="Intelligence Engine"
+                          className="sub-select"
+                          value={model}
+                          onChange={(e) => setModel(e.target.value)}
+                        >
+                          {allModelOptions.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          aria-label="Language"
+                          className="sub-select"
+                          value={voiceSettings.preferredLanguage || "en-IN"}
+                          onChange={(e) =>
+                            void saveSettingsPatch({
+                              voice: { preferredLanguage: e.target.value },
+                            })
+                          }
+                        >
+                          {SARVAM_LANGUAGES.map((l) => (
+                            <option key={l.code} value={l.code}>
+                              {l.label} ({l.nativeLabel})
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          aria-label="Speech Recognition Mode"
+                          className="sub-select"
+                          value={sttMode}
+                          onChange={(e) =>
+                            setSttMode(e.target.value as "transcribe" | "translate" | "codemix")
+                          }
+                        >
+                          <option value="transcribe">STT: Native</option>
+                          <option value="codemix">STT: Code-Mix</option>
+                          <option value="translate">STT: → English</option>
+                        </select>
+                      </div>
+
+                      <span className="budget-pill">
+                        {voiceSettings.routingMode === "local-only"
+                          ? "Local-Only (₹0)"
+                          : sarvamEnabled
+                          ? `Sarvam Ready · ${settings?.budget?.userDailyRequests ?? 0}/${settings?.budget?.dailyLimit ?? 20}`
+                          : "₹0 Budget-Safe"}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </>
             )}
-
-            {/* Status / Voice Transcript Hint */}
-            {(error || voice.voiceError || (statusBanner && !isHeroEmpty)) && (
-              <div className="min-status">
-                {error || voice.voiceError ? (
-                  <span className="status-err" role="alert">
-                    {error || voice.voiceError}
-                  </span>
-                ) : (
-                  <span className="status-info">{statusBanner}</span>
-                )}
-              </div>
-            )}
-
-            {/* Minimal Floating Pill Composer */}
-            <div className="floating-composer-wrap">
-              <div className="pill-composer">
-                <button
-                  type="button"
-                  className={`composer-mic ${
-                    voice.voiceMode === "listening"
-                      ? "listening"
-                      : voice.voiceMode === "wake"
-                      ? "wake"
-                      : ""
-                  }`}
-                  onClick={voice.toggleMic}
-                  title="Voice Command (Ctrl+Space)"
-                  aria-label="Toggle voice input"
-                >
-                  {voice.voiceMode === "listening" ? <MicOff size={17} /> : <Mic size={17} />}
-                </button>
-
-                {!voice.speechSupported && voice.micSupported && (
-                  <button
-                    type="button"
-                    className={`composer-mic ${voice.recordingWhisper ? "listening" : ""}`}
-                    onClick={voice.toggleWhisperRecord}
-                    title="Record audio (Whisper)"
-                    aria-label="Record audio"
-                  >
-                    <Radio size={16} />
-                  </button>
-                )}
-
-                <textarea
-                  ref={textareaRef}
-                  aria-label="Message JARVIS"
-                  placeholder="Ask anything or speak a voice command..."
-                  rows={1}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void handleCommandOrChat(draft, false);
-                    }
-                  }}
-                />
-
-                {busy ? (
-                  <button
-                    type="button"
-                    className="composer-send stop"
-                    onClick={() => abortRef.current?.abort()}
-                    aria-label="Stop generation"
-                  >
-                    <Square size={14} />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="composer-send"
-                    disabled={!draft.trim()}
-                    onClick={() => void handleCommandOrChat(draft, false)}
-                    aria-label="Send message"
-                  >
-                    <ArrowUp size={16} />
-                  </button>
-                )}
-              </div>
-            </div>
           </div>
 
           <CommandDrawer
@@ -1757,12 +2182,13 @@ export default function Home() {
           freeModels={allModelOptions}
           puterSignedIn={puterSignedIn}
           onConnectPuter={handleConnectPuter}
+          onDeleteAllSpaces={handleDeleteAllSpaces}
           user={user}
           voices={voice.voices}
           onSave={saveSettingsPatch}
           onTestVoice={() =>
-            voice.speak(
-              `JARVIS voice systems calibrated and ready, ${user.name}.`,
+            void voice.speak(
+              `VYOM voice systems calibrated for ${voiceSettings.preferredLanguage || "en-IN"}.`,
               true
             )
           }
