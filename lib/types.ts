@@ -114,6 +114,17 @@ export type MemoryItem = {
   createdAt: string;
 };
 
+export type TrainingItem = {
+  _id: string;
+  userId: string;
+  kind: "qa" | "doc";
+  prompt: string;
+  response: string;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type ConversationSummary = {
   _id: string;
   title: string;

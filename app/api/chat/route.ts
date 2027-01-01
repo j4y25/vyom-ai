@@ -10,6 +10,7 @@ import type {
   StreamChunk,
   TaskItem,
   ToolTrace,
+  TrainingItem,
 } from "@/lib/types";
 
 export const maxDuration = 60;
@@ -107,11 +108,18 @@ export async function POST(req: Request) {
     { upsert: true }
   );
 
-  const [memories, tasks, notes] = await Promise.all([
+  const [memories, tasks, notes, dbTraining] = await Promise.all([
     d.collection<MemoryItem>("memories").find({ userId }).sort({ createdAt: -1 }).limit(15).toArray(),
     d.collection<TaskItem>("tasks").find({ userId }).sort({ updatedAt: -1 }).limit(15).toArray(),
     d.collection<NoteItem>("notes").find({ userId }).sort({ updatedAt: -1 }).limit(8).toArray(),
+    d.collection<TrainingItem>("training").find({ userId }).sort({ updatedAt: -1 }).limit(80).toArray(),
   ]);
+  const clientTraining = Array.isArray((body as { clientTraining?: TrainingItem[] }).clientTraining)
+    ? (body as { clientTraining?: TrainingItem[] }).clientTraining!
+    : [];
+  const trainingMap = new Map<string, TrainingItem>();
+  for (const item of [...clientTraining, ...dbTraining]) trainingMap.set(item._id, item);
+  const trainingItems = [...trainingMap.values()];
 
   const history = [...priorMessages, userMessage].slice(-24);
   const abort = new AbortController();
@@ -157,6 +165,7 @@ export async function POST(req: Request) {
           memories,
           tasks,
           notes,
+          trainingItems,
           responseStyle: config.responseStyle,
           customInstructions: config.customInstructions,
           config,

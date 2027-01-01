@@ -1,5 +1,5 @@
 "use client";
-import type { ConversationSummary, Msg } from "./types";
+import type { ConversationSummary, Msg, TrainingItem } from "./types";
 
 export type StoredConversation = ConversationSummary & {
   messages: Msg[];
@@ -127,4 +127,61 @@ export function mergeConversationLists(
     if (pinDiff !== 0) return pinDiff;
     return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
   });
+}
+
+const trainKeyFor = (userId: string) => `jarvis:v2:training:${userId}`;
+
+export function loadLocalTraining(userId: string): TrainingItem[] {
+  if (typeof window === "undefined" || !userId) return [];
+  try {
+    const raw = window.localStorage.getItem(trainKeyFor(userId));
+    if (!raw) return [];
+    const list = JSON.parse(raw) as TrainingItem[];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalTraining(userId: string, items: TrainingItem[]) {
+  if (typeof window === "undefined" || !userId) return;
+  try {
+    window.localStorage.setItem(trainKeyFor(userId), JSON.stringify(items.slice(0, 200)));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function upsertLocalTraining(userId: string, item: TrainingItem): TrainingItem[] {
+  const list = loadLocalTraining(userId);
+  const idx = list.findIndex(
+    (x) =>
+      x._id === item._id ||
+      (item.kind === "qa" && x.kind === "qa" && x.prompt.toLowerCase() === item.prompt.toLowerCase())
+  );
+  if (idx >= 0) list[idx] = item;
+  else list.unshift(item);
+  saveLocalTraining(userId, list);
+  return list;
+}
+
+export function deleteLocalTraining(userId: string, id: string): TrainingItem[] {
+  const next = loadLocalTraining(userId).filter((x) => x._id !== id);
+  saveLocalTraining(userId, next);
+  return next;
+}
+
+export function mergeTrainingLists(
+  serverItems: TrainingItem[],
+  localItems: TrainingItem[],
+  isPersistentDb: boolean
+): TrainingItem[] {
+  const map = new Map<string, TrainingItem>();
+  for (const item of localItems) map.set(item._id, item);
+  for (const item of serverItems) {
+    if (!map.has(item._id) || isPersistentDb) map.set(item._id, item);
+  }
+  return [...map.values()].sort(
+    (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+  );
 }

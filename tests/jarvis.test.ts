@@ -7,6 +7,7 @@ import os from "node:os";
 import { stripWakeWord, matchVoiceCommand } from "../lib/commands";
 import { evaluateMath, parseTimerDuration, safeCalculate } from "../lib/tools";
 import { extractTopicAndSentenceLimit } from "../lib/ai";
+import { chunkKnowledgeDoc, retrieveTrainingMatches, toFineTuneJsonl } from "../lib/training";
 import { createVaultDbForTest } from "../lib/db";
 import {
   decryptSecret,
@@ -197,4 +198,52 @@ test("Auth password hashing, secret encryption, and sameOrigin", () => {
   assert.equal(verified?._id, "000000000000000000000001");
   assert.equal(verified?.name, "Local Commander");
   assert.equal(verifySessionToken(`${sessionToken}tampered`), null);
+});
+
+test("Training engine prioritizes user Q&A, chunks docs, and exports JSONL", () => {
+  const userItems = [
+    {
+      _id: "qa-1",
+      userId: "u1",
+      kind: "qa" as const,
+      prompt: "Who founded Orbit Studio?",
+      response: "Orbit Studio was founded by Jay in 2026.",
+      tags: ["company"],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+    {
+      _id: "doc-1",
+      userId: "u1",
+      kind: "doc" as const,
+      prompt: "API Rate Policy",
+      response: "Public endpoints allow 200 requests per minute per authenticated workspace.",
+      tags: ["api", "limits"],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  ];
+
+  const exact = retrieveTrainingMatches("Who founded Orbit Studio?", userItems, 3);
+  assert.equal(exact[0]?.id, "qa-1");
+  assert.equal(exact[0]?.source, "user");
+  assert.ok((exact[0]?.score ?? 0) >= 0.85);
+
+  const rag = retrieveTrainingMatches("What are our API rate limits?", userItems, 3);
+  assert.ok(rag.some((m) => m.id === "doc-1"));
+
+  const longBody = [
+    "Paragraph one explains the core server architecture and strict cookie session validation rules for every API route.",
+    "Paragraph two covers how semantic Q&A training matches prioritize explicit user pairs above built-in knowledge seeds.",
+    "A".repeat(700) + " end of third section with detailed notes on deployment and database indexing.",
+  ].join("\n\n");
+  const chunks = chunkKnowledgeDoc("Architecture Spec", longBody);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks[0].prompt.includes("Architecture Spec"));
+
+  const jsonl = toFineTuneJsonl([userItems[0]]);
+  const parsed = JSON.parse(jsonl) as { messages: { role: string; content: string }[] };
+  assert.equal(parsed.messages.length, 3);
+  assert.equal(parsed.messages[1].content, "Who founded Orbit Studio?");
+  assert.equal(parsed.messages[2].content, "Orbit Studio was founded by Jay in 2026.");
 });

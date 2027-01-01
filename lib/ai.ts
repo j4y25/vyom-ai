@@ -1,6 +1,7 @@
 import { matchVoiceCommand } from "./commands";
 import { buildSystemPrompt } from "./prompts";
 import { type ResolvedRuntimeConfig } from "./settings";
+import { retrieveTrainingMatches } from "./training";
 import {
   TOOL_DEFINITIONS,
   executeToolCall,
@@ -15,6 +16,7 @@ import type {
   StreamChunk,
   TaskItem,
   ToolTrace,
+  TrainingItem,
 } from "./types";
 
 export type TurnContext = {
@@ -25,11 +27,27 @@ export type TurnContext = {
   memories: MemoryItem[];
   tasks: TaskItem[];
   notes: NoteItem[];
+  trainingItems?: TrainingItem[];
   responseStyle: ResponseStyle;
   customInstructions: string;
   config: ResolvedRuntimeConfig;
   signal: AbortSignal;
 };
+
+function buildContextPrompt(ctx: TurnContext, enableUniversalTools: boolean): string {
+  const lastUser = [...ctx.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const trainingMatches = retrieveTrainingMatches(lastUser, ctx.trainingItems ?? [], 4);
+  return buildSystemPrompt({
+    userName: ctx.userName,
+    responseStyle: ctx.responseStyle,
+    customInstructions: ctx.customInstructions,
+    memories: ctx.memories,
+    tasks: ctx.tasks,
+    notes: ctx.notes,
+    trainingMatches,
+    enableUniversalTools,
+  });
+}
 
 async function* parseSseLines(
   body: ReadableStream<Uint8Array>,
@@ -240,7 +258,7 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
       type: "text",
       delta: `Online and ready, **${ctx.userName}**.${
         openCount > 0 ? ` You currently have **${openCount} open task${openCount === 1 ? "" : "s"}**.` : ""
-      } Ask anything, pick any free AI model (GPT, Claude, Gemini, DeepSeek, Grok) from the top selector, or speak a voice command.`,
+      } Ask anything, pick any free AI model (GPT, Claude, Gemini, DeepSeek, Grok) from the sidebar, or speak a voice command.`,
     };
     return;
   }
@@ -293,6 +311,23 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
     return;
   }
 
+  // Trained Q&A & Knowledge Base lookup (user-trained priority over built-in corpus)
+  const trainedMatches = retrieveTrainingMatches(lastUser, ctx.trainingItems ?? [], 3);
+  const topTrained = trainedMatches[0];
+  if (
+    topTrained &&
+    ((topTrained.source === "user" && topTrained.score >= 0.36) || topTrained.score >= 0.48)
+  ) {
+    yield {
+      type: "text",
+      delta:
+        topTrained.kind === "doc"
+          ? `### ${topTrained.prompt}\n\n${topTrained.response}`
+          : topTrained.response,
+    };
+    return;
+  }
+
   // Question lookup via Wikipedia/DuckDuckGo/StackOverflow
   const { topic: questionTopic, maxSentences } = extractTopicAndSentenceLimit(lastUser);
 
@@ -316,7 +351,7 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
 
   yield {
     type: "text",
-    delta: `Click **Unlock All-AI** in the top bar (or pick **GPT / Claude / Gemini / DeepSeek** from the model selector) to activate unlimited free AI reasoning for open-ended prompts like **"${lastUser.slice(0, 80)}"** — zero API keys needed.`,
+    delta: `I don't have a trained response for **"${lastUser.slice(0, 80)}"** yet. Open **Train AI** in the sidebar to teach me this answer, or switch to an **All-AI Cloud** model in the sidebar for generative reasoning.`,
   };
 }
 
@@ -328,15 +363,7 @@ async function* runOpenAiCompat(
   model: string,
   extraHeaders: Record<string, string> = {}
 ): AsyncGenerator<StreamChunk> {
-  const systemPrompt = buildSystemPrompt({
-    userName: ctx.userName,
-    responseStyle: ctx.responseStyle,
-    customInstructions: ctx.customInstructions,
-    memories: ctx.memories,
-    tasks: ctx.tasks,
-    notes: ctx.notes,
-    enableUniversalTools: false,
-  });
+  const systemPrompt = buildContextPrompt(ctx, false);
 
   type OaiMsg = {
     role: string;
@@ -446,15 +473,7 @@ async function* runOpenAiCompat(
 
 // --- Google Gemini Native SSE Streaming + Function Calling ---
 async function* runGemini(ctx: TurnContext, model: string): AsyncGenerator<StreamChunk> {
-  const systemPrompt = buildSystemPrompt({
-    userName: ctx.userName,
-    responseStyle: ctx.responseStyle,
-    customInstructions: ctx.customInstructions,
-    memories: ctx.memories,
-    tasks: ctx.tasks,
-    notes: ctx.notes,
-    enableUniversalTools: false,
-  });
+  const systemPrompt = buildContextPrompt(ctx, false);
 
   type GeminiPart =
     | { text: string }
@@ -628,15 +647,7 @@ async function* streamWithUniversalToolSupport(
 }
 
 async function* runAnthropic(ctx: TurnContext, model: string): AsyncGenerator<StreamChunk> {
-  const systemPrompt = buildSystemPrompt({
-    userName: ctx.userName,
-    responseStyle: ctx.responseStyle,
-    customInstructions: ctx.customInstructions,
-    memories: ctx.memories,
-    tasks: ctx.tasks,
-    notes: ctx.notes,
-    enableUniversalTools: true,
-  });
+  const systemPrompt = buildContextPrompt(ctx, true);
 
   yield* streamWithUniversalToolSupport(ctx, systemPrompt, async function* (convo, system) {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -664,15 +675,7 @@ async function* runAnthropic(ctx: TurnContext, model: string): AsyncGenerator<St
 }
 
 async function* runOllama(ctx: TurnContext, model: string): AsyncGenerator<StreamChunk> {
-  const systemPrompt = buildSystemPrompt({
-    userName: ctx.userName,
-    responseStyle: ctx.responseStyle,
-    customInstructions: ctx.customInstructions,
-    memories: ctx.memories,
-    tasks: ctx.tasks,
-    notes: ctx.notes,
-    enableUniversalTools: true,
-  });
+  const systemPrompt = buildContextPrompt(ctx, true);
   const cleanBase = ctx.config.ollamaBaseUrl.replace(/\/+$/, "");
 
   yield* streamWithUniversalToolSupport(ctx, systemPrompt, async function* (convo, system) {

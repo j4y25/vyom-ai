@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   Edit3,
+  GraduationCap,
   LayoutGrid,
   LogOut,
   Mic,
@@ -20,7 +21,6 @@ import {
   Settings,
   Sparkles,
   Square,
-  Timer as TimerIcon,
   Trash2,
   Volume2,
   VolumeX,
@@ -32,14 +32,19 @@ import { JarvisCore3D, type CoreState } from "@/components/JarvisCore3D";
 import { MarkdownView } from "@/components/MarkdownView";
 import { SettingsModal } from "@/components/SettingsModal";
 import { ToolResultCard } from "@/components/ToolResultCard";
+import { TrainingModal } from "@/components/TrainingModal";
 import { useJarvisVoice } from "@/hooks/useJarvisVoice";
 import {
   clientMakeId,
   deleteLocalChat,
+  deleteLocalTraining,
   loadLocalChats,
+  loadLocalTraining,
   mergeConversationLists,
+  mergeTrainingLists,
   patchLocalChat,
   upsertLocalChat,
+  upsertLocalTraining,
 } from "@/lib/client-store";
 import {
   formatDuration,
@@ -57,6 +62,7 @@ import {
   runPuterAiTurn,
   type FreeModelOption,
 } from "@/lib/free-ai";
+import { chunkKnowledgeDoc, retrieveTrainingMatches, toFineTuneJsonl } from "@/lib/training";
 import type {
   ClientAction,
   ConversationSummary,
@@ -69,6 +75,7 @@ import type {
   TaskItem,
   TimerItem,
   ToolTrace,
+  TrainingItem,
   UserProfile,
   UserSettingsPublic,
   VoiceSettings,
@@ -84,13 +91,6 @@ const DEFAULT_VOICE: VoiceSettings = {
   pitch: 1.0,
   hudMode: "split",
 };
-
-const QUICK_PROMPTS = [
-  "What's the weather in Mumbai?",
-  "Set a timer for 5 minutes",
-  "Calculate 18% of 4250",
-  "Who was Alan Turing?",
-];
 
 export default function Home() {
   const [authed, setAuthed] = useState<boolean>();
@@ -115,10 +115,13 @@ export default function Home() {
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [trainingItems, setTrainingItems] = useState<TrainingItem[]>([]);
   const [timers, setTimers] = useState<TimerItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("commands");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [trainingOpen, setTrainingOpen] = useState(false);
+  const [trainingDraft, setTrainingDraft] = useState<{ prompt: string; response: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
   const [editingTitleVal, setEditingTitleVal] = useState("");
@@ -132,18 +135,122 @@ export default function Home() {
 
   const voiceSettings = settings?.voice ?? DEFAULT_VOICE;
 
-  const refreshWorkspace = useCallback(async () => {
-    const r = await fetch("/api/workspace");
-    if (!r.ok) return;
-    const d = (await r.json()) as {
-      notes: NoteItem[];
-      tasks: TaskItem[];
-      memories: MemoryItem[];
-    };
-    setNotes(d.notes ?? []);
-    setTasks(d.tasks ?? []);
-    setMemories(d.memories ?? []);
-  }, []);
+  const refreshWorkspace = useCallback(
+    async (userIdOverride?: string, isPersistentOverride?: boolean) => {
+      const [wsRes, trRes] = await Promise.all([
+        fetch("/api/workspace"),
+        fetch("/api/training"),
+      ]);
+      if (wsRes.ok) {
+        const d = (await wsRes.json()) as {
+          notes: NoteItem[];
+          tasks: TaskItem[];
+          memories: MemoryItem[];
+        };
+        setNotes(d.notes ?? []);
+        setTasks(d.tasks ?? []);
+        setMemories(d.memories ?? []);
+      }
+      if (trRes.ok) {
+        const td = (await trRes.json()) as { items?: TrainingItem[] };
+        const uid = userIdOverride ?? user?._id;
+        const persistent =
+          isPersistentOverride ??
+          (dbInfo.engine === "mongodb" || dbInfo.engine === "upstash-redis");
+        setTrainingItems(
+          uid ? mergeTrainingLists(td.items ?? [], loadLocalTraining(uid), persistent) : td.items ?? []
+        );
+      }
+    },
+    [dbInfo.engine, user?._id]
+  );
+
+  const commitTrainingItems = useCallback(
+    (created: TrainingItem[]) => {
+      if (created.length === 0) return;
+      if (user?._id) {
+        let nextList = loadLocalTraining(user._id);
+        for (const item of created) nextList = upsertLocalTraining(user._id, item);
+        setTrainingItems(nextList);
+      } else {
+        setTrainingItems((prev) => [...created, ...prev]);
+      }
+    },
+    [user?._id]
+  );
+
+  const handleAddQa = useCallback(
+    async (prompt: string, response: string, tags: string[]) => {
+      const res = await fetch("/api/training", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "qa", prompt, response, tags }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || "Failed to save training pair");
+      }
+      const data = (await res.json()) as { items?: TrainingItem[] };
+      commitTrainingItems(data.items ?? []);
+    },
+    [commitTrainingItems]
+  );
+
+  const handleAddDoc = useCallback(
+    async (title: string, content: string, tags: string[]) => {
+      const res = await fetch("/api/training", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "doc", title, content, tags }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || "Failed to ingest knowledge");
+      }
+      const data = (await res.json()) as { items?: TrainingItem[] };
+      const now = new Date().toISOString();
+      const created: TrainingItem[] =
+        data.items && data.items.length > 0
+          ? data.items
+          : chunkKnowledgeDoc(title, content).map((c) => ({
+              _id: clientMakeId(),
+              userId: user?._id ?? "local",
+              kind: "doc",
+              prompt: c.prompt,
+              response: c.response,
+              tags,
+              createdAt: now,
+              updatedAt: now,
+            }));
+      commitTrainingItems(created);
+    },
+    [commitTrainingItems, user?._id]
+  );
+
+  const handleDeleteTraining = useCallback(
+    async (targetId: string) => {
+      await fetch(`/api/training?id=${encodeURIComponent(targetId)}`, { method: "DELETE" }).catch(
+        () => {}
+      );
+      if (user?._id) {
+        setTrainingItems(deleteLocalTraining(user._id, targetId));
+      } else {
+        setTrainingItems((prev) => prev.filter((item) => item._id !== targetId));
+      }
+    },
+    [user?._id]
+  );
+
+  const handleExportJsonl = useCallback(() => {
+    const jsonl = toFineTuneJsonl(trainingItems);
+    const blob = new Blob([jsonl || ""], { type: "application/jsonl;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "jarvis-training-dataset.jsonl";
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [trainingItems]);
 
   const loadAll = useCallback(async () => {
     const r = await fetch("/api/conversations");
@@ -179,7 +286,7 @@ export default function Home() {
       if (d.settings?.preferredModel) return d.settings.preferredModel;
       return "free/auto";
     });
-    await refreshWorkspace();
+    await refreshWorkspace(d.user._id, isPersistentDb);
   }, [refreshWorkspace]);
 
   useEffect(() => {
@@ -535,6 +642,7 @@ export default function Home() {
             content,
             trimToIndex: opts?.trimToIndex,
             clientHistory: baseMsgs.slice(-16).map((m) => ({ role: m.role, content: m.content })),
+            clientTraining: trainingItems.slice(0, 80),
           }),
           signal: abortRef.current!.signal,
         });
@@ -603,7 +711,20 @@ export default function Home() {
             "time",
           ].includes(matchedToolCmd.kind);
 
-        if (isFastServerTool || model === "jarvis/neural-core" || models.includes(model)) {
+        const directQaMatch = retrieveTrainingMatches(content, trainingItems, 1)[0];
+        const hasDirectTrainedOverride = Boolean(
+          directQaMatch &&
+            directQaMatch.source === "user" &&
+            directQaMatch.kind === "qa" &&
+            directQaMatch.score >= 0.85
+        );
+
+        if (
+          hasDirectTrainedOverride ||
+          isFastServerTool ||
+          model === "jarvis/neural-core" ||
+          models.includes(model)
+        ) {
           await runServerChat(
             models.includes(model) && model !== "free/auto" ? model : "jarvis/neural-core"
           );
@@ -629,6 +750,7 @@ export default function Home() {
               memories,
               tasks,
               notes,
+              trainingItems,
               signal: abortRef.current.signal,
               callbacks: {
                 onStatus: (t) => setStatusBanner(t),
@@ -665,6 +787,7 @@ export default function Home() {
             memories,
             tasks,
             notes,
+            trainingItems,
             signal: abortRef.current.signal,
           });
           if (pol.ok) {
@@ -694,6 +817,7 @@ export default function Home() {
               memories,
               tasks,
               notes,
+              trainingItems,
               signal: abortRef.current.signal,
               callbacks: {
                 onStatus: (t) => setStatusBanner(t),
@@ -724,6 +848,7 @@ export default function Home() {
               memories,
               tasks,
               notes,
+              trainingItems,
               signal: abortRef.current.signal,
             });
             if (pol.ok) {
@@ -768,6 +893,7 @@ export default function Home() {
       settings?.customInstructions,
       settings?.responseStyle,
       tasks,
+      trainingItems,
       user?._id,
       user?.name,
       voice,
@@ -1165,6 +1291,122 @@ export default function Home() {
           )}
         </nav>
 
+        <div className="sidebar-controls">
+          <div className="sidebar-ctrl-row">
+            <span className="sidebar-ctrl-label">AI Engine</span>
+            <select
+              aria-label="AI Model"
+              className="sidebar-model-select"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            >
+              {allModelOptions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {!puterSignedIn && (
+            <button
+              type="button"
+              className="sidebar-unlock-btn"
+              onClick={() => void handleConnectPuter()}
+              title="Activate Free GPT, Claude, Gemini, DeepSeek & Grok models (0 API keys)"
+            >
+              <Sparkles size={13} />
+              <span>Unlock Free All-AI Cloud</span>
+            </button>
+          )}
+
+          <div className="sidebar-ctrl-grid">
+            <button
+              type="button"
+              className={`sidebar-ctrl-btn ${hudMode === "immersive" ? "on" : ""}`}
+              onClick={() => {
+                setHudMode((m) => (m === "immersive" ? "split" : "immersive"));
+                setSidebarOpen(false);
+              }}
+            >
+              <Box size={14} />
+              <span>{hudMode === "immersive" ? "Chat View" : "3D Stage"}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sidebar-ctrl-btn ${voiceSettings.wakeWordEnabled ? "on" : ""}`}
+              onClick={() => {
+                const next = !voiceSettings.wakeWordEnabled;
+                void saveSettingsPatch({ voice: { wakeWordEnabled: next } });
+              }}
+            >
+              <Radio size={14} />
+              <span>{voiceSettings.wakeWordEnabled ? "Wake On" : "Wake"}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sidebar-ctrl-btn ${voiceSettings.autoSpeak ? "on" : ""}`}
+              onClick={() => {
+                if (voice.isSpeaking) voice.stopSpeaking();
+                void saveSettingsPatch({ voice: { autoSpeak: !voiceSettings.autoSpeak } });
+              }}
+            >
+              {voiceSettings.autoSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              <span>{voiceSettings.autoSpeak ? "Voice On" : "Muted"}</span>
+            </button>
+
+            <button
+              type="button"
+              className="sidebar-ctrl-btn accent"
+              onClick={() => {
+                setTrainingDraft(null);
+                setTrainingOpen(true);
+                setSidebarOpen(false);
+              }}
+            >
+              <GraduationCap size={14} />
+              <span>Train AI{trainingItems.length > 0 ? ` (${trainingItems.length})` : ""}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sidebar-ctrl-btn ${drawerOpen ? "on" : ""}`}
+              onClick={() => {
+                setDrawerOpen((v) => !v);
+                setSidebarOpen(false);
+              }}
+            >
+              <LayoutGrid size={14} />
+              <span>Workspace{activeTimersCount > 0 ? ` (${activeTimersCount})` : ""}</span>
+            </button>
+
+            <button
+              type="button"
+              className="sidebar-ctrl-btn"
+              onClick={() => {
+                setSettingsOpen(true);
+                setSidebarOpen(false);
+              }}
+            >
+              <Settings size={14} />
+              <span>Settings</span>
+            </button>
+          </div>
+
+          {id && (
+            <a
+              className="sidebar-export-link"
+              href={`/api/conversations?id=${id}&format=markdown`}
+              onClick={() => setSidebarOpen(false)}
+            >
+              <Download size={13} />
+              <span>Export Chat (.md)</span>
+            </a>
+          )}
+        </div>
+
         <div className="sidebar-footer">
           <div className="usage-meter">
             <div className="usage-row">
@@ -1216,8 +1458,8 @@ export default function Home() {
               type="button"
               className="icon-btn"
               onClick={() => setSidebarOpen(true)}
-              title="History (Ctrl+B)"
-              aria-label="Open history"
+              title="Menu & Controls (Ctrl+B)"
+              aria-label="Open menu and history"
             >
               <PanelLeft size={17} />
             </button>
@@ -1232,112 +1474,7 @@ export default function Home() {
               <Plus size={17} />
             </button>
 
-            <select
-              aria-label="AI Model"
-              className="model-pill"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-            >
-              {allModelOptions.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-
-            {!puterSignedIn && (
-              <button
-                type="button"
-                className="subtle-key-pill"
-                onClick={() => void handleConnectPuter()}
-                title="Activate Free GPT, Claude, Gemini, DeepSeek & Grok models (0 API keys)"
-              >
-                <Sparkles size={12} /> <span className="hide-sm">Unlock All-AI</span>
-              </button>
-            )}
-          </div>
-
-          <div className="top-right">
-            {activeTimersCount > 0 && (
-              <button
-                type="button"
-                className="min-timer-pill"
-                onClick={() => {
-                  setDrawerTab("timers");
-                  setDrawerOpen(true);
-                }}
-              >
-                <TimerIcon size={13} />
-                <span>{formatDuration(timers.find((t) => !t.completed)?.remainingSeconds ?? 0)}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className={`min-pill-btn ${hudMode === "immersive" ? "on" : ""}`}
-              onClick={() => setHudMode((m) => (m === "immersive" ? "split" : "immersive"))}
-              title="Toggle full 3D Voice Stage"
-            >
-              <Box size={14} />
-              <span className="hide-sm">{hudMode === "immersive" ? "Chat" : "3D Stage"}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`min-pill-btn ${voiceSettings.wakeWordEnabled ? "on" : ""}`}
-              onClick={() => {
-                const next = !voiceSettings.wakeWordEnabled;
-                void saveSettingsPatch({ voice: { wakeWordEnabled: next } });
-              }}
-              title='Toggle "Hey Jarvis" wake word listening'
-            >
-              <Radio size={14} />
-              <span className="hide-sm">{voiceSettings.wakeWordEnabled ? "Wake On" : "Wake"}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`icon-btn ${voiceSettings.autoSpeak ? "" : "muted-icon"}`}
-              onClick={() => {
-                if (voice.isSpeaking) voice.stopSpeaking();
-                void saveSettingsPatch({ voice: { autoSpeak: !voiceSettings.autoSpeak } });
-              }}
-              title={voiceSettings.autoSpeak ? "Mute spoken replies" : "Enable spoken replies"}
-              aria-label="Toggle voice output"
-            >
-              {voiceSettings.autoSpeak ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            </button>
-
-            {id && (
-              <a
-                className="icon-btn"
-                href={`/api/conversations?id=${id}&format=markdown`}
-                title="Export Markdown"
-                aria-label="Export conversation"
-              >
-                <Download size={16} />
-              </a>
-            )}
-
-            <button
-              type="button"
-              className={`icon-btn ${drawerOpen ? "active-icon" : ""}`}
-              onClick={() => setDrawerOpen((v) => !v)}
-              title="Workspace & Commands"
-              aria-label="Toggle Command Center"
-            >
-              <LayoutGrid size={16} />
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setSettingsOpen(true)}
-              title="Settings"
-              aria-label="Open Settings"
-            >
-              <Settings size={16} />
-            </button>
+            <span className="topbar-brand">J A R V I S</span>
           </div>
         </header>
 
@@ -1402,16 +1539,6 @@ export default function Home() {
                     )}
                   </div>
                 )}
-
-                {isHeroEmpty && (
-                  <div className="minimal-prompts">
-                    {QUICK_PROMPTS.map((q) => (
-                      <button key={q} type="button" onClick={() => void handleCommandOrChat(q, false)}>
-                        {q}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </section>
             ) : (
               <>
@@ -1454,12 +1581,6 @@ export default function Home() {
                             />
 
                             <div className="ed-meta-bar">
-                              <span className="meta-tag">
-                                {m.model}
-                                {m.latencyMs !== undefined
-                                  ? ` · ${(m.latencyMs / 1000).toFixed(1)}s`
-                                  : ""}
-                              </span>
                               <div className="ed-actions">
                                 <button
                                   type="button"
@@ -1483,6 +1604,23 @@ export default function Home() {
                                 >
                                   <Volume2 size={13} />
                                 </button>
+                                {idx > 0 && msgs[idx - 1]?.role === "user" && (
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    title="Train AI on this reply"
+                                    aria-label="Train AI on this reply"
+                                    onClick={() => {
+                                      setTrainingDraft({
+                                        prompt: msgs[idx - 1].content,
+                                        response: m.content,
+                                      });
+                                      setTrainingOpen(true);
+                                    }}
+                                  >
+                                    <Sparkles size={13} />
+                                  </button>
+                                )}
                                 {!busy && idx > 0 && msgs[idx - 1]?.role === "user" && (
                                   <button
                                     type="button"
@@ -1603,7 +1741,7 @@ export default function Home() {
             notes={notes}
             tasks={tasks}
             memories={memories}
-            onRefreshWorkspace={refreshWorkspace}
+            onRefreshWorkspace={() => refreshWorkspace()}
             dbInfo={dbInfo}
             usage={usage}
             activeModel={model}
@@ -1628,6 +1766,22 @@ export default function Home() {
               true
             )
           }
+        />
+      )}
+
+      {trainingOpen && (
+        <TrainingModal
+          open={trainingOpen}
+          onClose={() => {
+            setTrainingOpen(false);
+            setTrainingDraft(null);
+          }}
+          items={trainingItems}
+          initialDraft={trainingDraft}
+          onAddQa={handleAddQa}
+          onAddDoc={handleAddDoc}
+          onDelete={handleDeleteTraining}
+          onExportJsonl={handleExportJsonl}
         />
       )}
     </div>

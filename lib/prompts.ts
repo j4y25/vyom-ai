@@ -1,4 +1,5 @@
 import type { MemoryItem, NoteItem, ResponseStyle, TaskItem } from "./types";
+import type { TrainingMatch } from "./training";
 
 const STYLE_DIRECTIVES: Record<ResponseStyle, string> = {
   balanced:
@@ -18,6 +19,7 @@ export function buildSystemPrompt(params: {
   memories: MemoryItem[];
   tasks: TaskItem[];
   notes: NoteItem[];
+  trainingMatches?: TrainingMatch[];
   enableUniversalTools?: boolean;
 }): string {
   const now = new Date();
@@ -48,6 +50,24 @@ export function buildSystemPrompt(params: {
       "Recent Operator Notes:\n" +
         recentNotes.map((n) => `- ${n.title}: ${n.content.slice(0, 120)}`).join("\n")
     );
+  }
+  if (params.trainingMatches?.length) {
+    const qaExamples = params.trainingMatches.filter((m) => m.kind === "qa");
+    const docSnippets = params.trainingMatches.filter((m) => m.kind === "doc");
+    if (qaExamples.length) {
+      lines.push(
+        "Trained Ideal Response Examples (match this quality, structure, and facts):\n" +
+          qaExamples
+            .map((m) => `User: ${m.prompt}\nIdeal JARVIS Answer: ${m.response}`)
+            .join("\n---\n")
+      );
+    }
+    if (docSnippets.length) {
+      lines.push(
+        "Retrieved Knowledge Base Context:\n" +
+          docSnippets.map((m) => `[${m.prompt}]\n${m.response}`).join("\n---\n")
+      );
+    }
   }
   if (params.customInstructions?.trim()) {
     lines.push(`Custom Operator Instructions:\n${params.customInstructions.trim()}`);

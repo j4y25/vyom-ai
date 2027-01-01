@@ -1,5 +1,6 @@
 "use client";
 import { buildSystemPrompt } from "./prompts";
+import { retrieveTrainingMatches } from "./training";
 import type {
   ClientAction,
   MemoryItem,
@@ -8,6 +9,7 @@ import type {
   ResponseStyle,
   TaskItem,
   ToolTrace,
+  TrainingItem,
 } from "./types";
 
 export type FreeModelOption = {
@@ -176,8 +178,11 @@ export async function runPollinationsKeyless(params: {
   memories: MemoryItem[];
   tasks: TaskItem[];
   notes: NoteItem[];
+  trainingItems?: TrainingItem[];
   signal?: AbortSignal;
 }): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+  const lastUser = [...params.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const trainingMatches = retrieveTrainingMatches(lastUser, params.trainingItems ?? [], 3);
   const systemPrompt = buildSystemPrompt({
     userName: params.userName,
     responseStyle: params.responseStyle,
@@ -185,6 +190,7 @@ export async function runPollinationsKeyless(params: {
     memories: params.memories,
     tasks: params.tasks,
     notes: params.notes,
+    trainingMatches,
     enableUniversalTools: false,
   }).slice(0, 900);
 
@@ -228,12 +234,15 @@ export async function runPuterAiTurn(params: {
   memories: MemoryItem[];
   tasks: TaskItem[];
   notes: NoteItem[];
+  trainingItems?: TrainingItem[];
   signal: AbortSignal;
   callbacks: FreeStreamCallbacks;
 }): Promise<string> {
   const p = await loadPuter();
   if (!p?.ai?.chat) throw new Error("Free All-AI cloud script failed to load.");
 
+  const lastUser = [...params.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const trainingMatches = retrieveTrainingMatches(lastUser, params.trainingItems ?? [], 4);
   const systemPrompt = buildSystemPrompt({
     userName: params.userName,
     responseStyle: params.responseStyle,
@@ -241,6 +250,7 @@ export async function runPuterAiTurn(params: {
     memories: params.memories,
     tasks: params.tasks,
     notes: params.notes,
+    trainingMatches,
     enableUniversalTools: true,
   });
 
